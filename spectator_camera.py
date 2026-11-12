@@ -113,7 +113,6 @@ ROOM_HIDE_UI = True                  # switch the game's overlay (the winner ban
                                      # room and on again after it: the scoreboard is part of the room, not the overlay
 ROOM_CHECK_EVERY = FRAMERATE // 2    # frames between looks for the celebration room by ROOM_CLOSE_AFTER
 ROOM_MIN_PLAY = 30                   # seconds of this match recorded before the room is looked for
-ROOM_REPOST = 2.0                    # a camera that stands still is sent again this often
 ROOM_LEFT_AFTER = 2.0                # seconds without the players in the room before the room shots are given up
 ROOM_AGAIN_AFTER = 90.0              # ... and they are not started again sooner than this after that
 
@@ -131,12 +130,24 @@ FOLLOW_AFTER = 1.0                   # seconds the director must have had nothin
                                      # the follow view anyway: it comes from the war rooms)
 FOLLOW_MIN = 2.5                     # ... and seconds that view then stays at least: no flicking there and back
 
-# Sending the camera (CameraLink). The game answers a request one to two of its frames after it arrives, so one
-# request at a time reached it on every second frame only: live, a game drawing 32 frames a second took a new camera
-# 16 times a second and the picture juddered (E7F3D560, 2026-11-12). So requests go out on several connections, two
-# for every frame of the game, each worked out for the frame it will be used in.
+# Sending the camera (CameraLink). The game looks at its connections as each of its frames begins: it takes the
+# requests that have come and sends its answers, each one to two frames after its request arrived. So one request at
+# a time reached it on every second frame only: live, a game drawing 32 frames a second took a new camera 16 times a
+# second and the picture juddered (E7F3D560, 2026-11-12). Requests therefore go out on several connections, two for
+# every frame of the game, both with the camera for the frame that begins next - and both well inside the frame
+# before. Sent the moment the game's answers came (7C2E5788, the same day) a request reached the game while it was
+# still taking that frame's requests, and it was a toss-up whether it was used in that frame or the next: by the
+# game's own account its camera then stood still for a frame in one frame in four of those it moved in and went
+# twice as far in the next, where the game's own camera does that in one frame in a thousand (D7CD17BE).
+# Two a frame, not one: the frame time is learnt from the moments the answers come, and with requests half a
+# (believed) frame apart the answers keep coming at every frame of the game until what is believed is right. With
+# one a frame a sender that took the frames for three times as long as they are sent a camera every third frame,
+# was answered every third frame and saw itself confirmed (a test run of 2026-11-12: 10 cameras a second).
 CAMERA_TICK_EVERY = 1                # frames between camera ticks (each parses the frame: ~0.5 ms)
 CAMERA_CONNECTIONS = 6               # connections the camera is sent on in turn
+CAMERA_SEND_AT = 0.2                 # how far into a frame of the game the camera for its next frame is sent (0..1),
+                                     # and again half a frame later: clear of the moments the game takes its requests
+                                     # (its frames are not all of one length: live 30-36 ms around 31.5)
 CAMERA_EASE = 0.15                   # seconds over which a correction to where the camera should be is taken up
 CAMERA_TURN = 0.4                    # seconds the camera takes to turn towards what it should look at (smooth turns)
 CAMERA_MAX_TURN = 80.0               # ... and the most it turns, degrees a second (the game's own camera: p99 154-188)
@@ -281,11 +292,13 @@ class CameraLink:
 
     The capture thread says what is wanted: show() a pose - where the camera is and how it moves, what it looks at
     and how that moves - or ask() a single request (a camera mode, the overlay). The thread turns poses into
-    /camera_transform requests on CAMERA_CONNECTIONS connections in turn, about two for every frame of the game
-    (it takes one to two of its frames to answer a request, so one connection alone reaches every second frame
-    only). The moments the game's answers come are the moments its frames begin; each request is worked out for
-    the middle of the frame it will be used in, so the camera moves evenly from frame to frame whatever the timing
-    of the requests. A correction between two poses is taken up over CAMERA_EASE seconds instead of at once."""
+    /camera_transform requests on CAMERA_CONNECTIONS connections in turn, two for every frame of the game (it
+    takes one to two of its frames to answer a request, so one connection alone reaches every second frame only).
+    The moments the game's answers come are the moments its frames begin: requests go out CAMERA_SEND_AT of a
+    frame after that and again half a frame later (see pump), both worked out for the middle of the frame that
+    begins next, the one they will be used in - so the camera moves evenly from frame to frame. A camera that
+    stands still is sent all the same: the answers are what keeps the sender in step with the game. A correction
+    between two poses is taken up over CAMERA_EASE seconds instead of at once."""
 
     def __init__(self, slot):
         self.slot = slot
@@ -303,6 +316,8 @@ class CameraLink:
         self.answerAt = None    # when the game last answered = when one of its frames began
         self.sendAt = 0.0       # when the next request is due
         self.sends = 0
+        self.unseen = 0         # answers found some time after they came (so not telling when a frame began)
+        self.busy = 0           # times a request was due while every connection was waiting for its answer
         # the camera as last worked out
         self.cut = None         # camera id of the pose it shows: a new id is a cut, not a move
         self.at = None          # position
@@ -356,9 +371,7 @@ class CameraLink:
         if self.mode != "api":
             self.asked = ("/camera_mode", {"mode": "api"})
             return self.asked
-        payload = self.work_out(pose, now)
-        if payload == self.sent and now - self.sentAt < ROOM_REPOST:
-            return None  # unchanged (the same frame of the game, or a camera that stands still): not sent again yet
+        payload = self.work_out(pose, now)  # (the same again when it is for the same frame of the game: sent all the same)
         self.sent, self.sentAt = payload, now
         return ("/camera_transform", payload)
 
@@ -398,8 +411,9 @@ class CameraLink:
                 "qx": round(qx, 5), "qy": round(qy, 5), "qz": round(qz, 5), "qw": round(qw, 5),
                 "fovy": round(self.fovy, 3)}
 
-    def answered(self, what, ok, at, why=""):
-        """The game's answer to a request has come (or has not: ok False)."""
+    def answered(self, what, ok, at, why="", came=True):
+        """The game's answer to a request has come (or has not: ok False). `came`: it came at the moment `at`,
+        which is then the moment one of the game's frames began (False: it was found some time after it came)."""
         path, payload = what
         if what is self.asked:
             self.asked = None
@@ -411,12 +425,13 @@ class CameraLink:
                 self.at = None  # whatever the camera did meanwhile: the next pose starts where it says
             elif path == "/ui_visibility":
                 self.slot.uiHidden = not payload.get("enabled")
-            if self.answerAt is None or at - self.answerAt > 0.004:  # (answers of one frame come together)
-                if self.answerAt is not None and at - self.answerAt < 0.5:
+            if came and (self.answerAt is None or at - self.answerAt > 0.004):  # (answers of one frame come together)
+                if self.answerAt is not None and at - self.answerAt < 0.1:  # (longer: nothing was on its way)
                     self.gaps.append(at - self.answerAt)
                     del self.gaps[:-31]
-                    self.frame = min(0.1, max(1.0 / 240, sorted(self.gaps)[len(self.gaps) // 2]))
+                    self.frame = max(1.0 / 240, sorted(self.gaps)[len(self.gaps) // 2])
                 self.answerAt = at
+                self.sendAt = at + CAMERA_SEND_AT * self.frame  # the next request: part-way through this frame
             return
         if path == "/camera_transform":
             self.sent = None
@@ -456,26 +471,56 @@ class CameraLink:
                 if c[0] is not None:
                     c[0].close()
 
+    def wait(self, socks, until):
+        """Waits until the moment `until`, or until an answer has come on one of `socks` -> (the sockets that have
+        one, whether it came while it was waited for: just now).
+
+        For want of one way of waiting that is good at both: select() comes back the moment an answer is there, but
+        its timeout is only good to a tick of Windows' clock (measured on this PC 2026-11-12: asked to wait 1 ms it
+        waited 15.5 ms, asked for 15.7 ms it waited 30); sleep() is good to a fraction of a millisecond but sees no
+        answer. So: select() when the game's next frame begins before `until` and an answer may come (if none does,
+        the timeout runs up to a tick over and the request it was for goes out later in its frame, which does no
+        harm); sleep() otherwise - in short steps with a look between them, for if the frame time is not what it
+        is taken for, answers do come meanwhile, and they are what it is learnt from."""
+        now = time.time()
+        if self.answerAt is None or until - self.answerAt >= 0.8 * self.frame:
+            ready = select.select(socks, [], [], max(0.0, until - now))[0]
+            return ready, bool(ready)
+        while True:
+            left = until - time.time()
+            if left <= 0:
+                return select.select(socks, [], [], 0)[0], False  # (what is there now came at a moment not known)
+            time.sleep(min(0.003, left))
+            ready = select.select(socks, [], [], 0)[0]
+            if ready:
+                return ready, True
+
     def pump(self, conns):
-        """Take in the answers that have come, then send the next request when it is due."""
+        """Take in the answers that have come, then send the next request when it is due.
+
+        Due: CAMERA_SEND_AT of a frame after the game's last answers came (answered sets that), and every half
+        frame from there: the second request of a frame, and - as long as no answer says when a frame began - the
+        requests of the frames after it."""
         now = time.time()
         waiting = [c for c in conns if c[1] is not None]
         idle = self.pose is None and not self.requests
-        pause = 0.05 if idle else max(0.0, min(0.05, self.sendAt - now))
+        until = now + 0.05 if idle else min(now + 0.05, self.sendAt)
         if waiting:
             socks = [c[0].sock for c in waiting if c[0].sock is not None]
+            came = False  # an answer came while it was waited for: one of the game's frames has just begun
             try:
-                ready = select.select(socks, [], [], pause)[0] if socks else []
+                ready, came = self.wait(socks, until) if socks else ([], False)
             except (OSError, ValueError):
                 ready = socks  # one of them was closed: reading says which
             at = time.time()
+            self.unseen += bool(ready) and not came
             for c in waiting:
                 if c[0].sock is None or c[0].sock in ready:
                     what, c[1] = c[1], None
                     try:
                         reply = c[0].getresponse()
                         reply.read()
-                        self.answered(what, reply.status == 200, at, f"HTTP {reply.status}")
+                        self.answered(what, reply.status == 200, at, f"HTTP {reply.status}", came)
                     except (OSError, http.client.HTTPException) as e:
                         c[0].close()
                         self.answered(what, False, at, repr(e))
@@ -483,8 +528,8 @@ class CameraLink:
                     what, c[1] = c[1], None
                     c[0].close()
                     self.answered(what, False, at, "no answer")
-        elif pause > 0:
-            time.sleep(pause)
+        elif until > now:
+            time.sleep(until - now)
         now = time.time()
         if now < self.sendAt:
             return
@@ -493,10 +538,10 @@ class CameraLink:
             return
         free = next((c for c in conns if c[1] is None), None)
         if free is None:
-            self.sendAt = now + 0.002  # every connection is waiting for its answer
+            self.busy += 1
+            self.sendAt = now + 0.25 * self.frame  # every connection is waiting for its answer
             return
-        gap = max(0.008, self.frame / 2)
-        self.sendAt = self.sendAt + gap if now - self.sendAt < gap else now + gap
+        self.sendAt = (self.sendAt if now - self.sendAt < 0.25 * self.frame else now) + 0.5 * self.frame
         what = self.next(now)
         if what is None:
             return
@@ -664,6 +709,11 @@ def room_camera_tick(slot, t, body, now):
                 slot.log("Everybody is in the war rooms - camera with the players there (the game's follow view)")
             follow_view(slot, link, count, now)
         return
+    if slot.waitSince is not None:
+        # Out of the war rooms: the follow view stays on its player while the round begins. (7C2E5788, 2026-11-12:
+        # it was moved on to the next player a second into the round, and 0.3 s later the director had its first
+        # view - two cuts in a third of a second.)
+        slot.followAt = now
     slot.waitSince = None
     if place != "play":
         return

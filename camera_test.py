@@ -413,8 +413,10 @@ except OSError:
 
 def sender_run(fps, seconds=6.0, speed=(3.0, 0.0, 0.0), late=0):
     """A game drawing `fps` frames a second, a capture giving a new pose about 30 times a second (unevenly, as
-    live: 30-65 ms apart) and the sender asking twice a frame. Returns, for every frame of the game, the camera
-    it was given (x) - `late`: the game answers that many frames after it has taken the request."""
+    live: 30-65 ms apart) and the sender asking twice a frame, well inside it. Returns, for every frame of the
+    game, the camera it was given (x) - `late`: the game answers that many frames after it has taken the request.
+    (When the sender asks is its thread's business, CameraLink.pump: live_test.py checks that against a stand-in
+    for the game.)"""
     random.seed(11)
     F = 1.0 / fps
     slot = FakeSlot()
@@ -431,7 +433,7 @@ def sender_run(fps, seconds=6.0, speed=(3.0, 0.0, 0.0), late=0):
     t = t0
     cam = None
     while t < t0 + seconds:
-        t = t0 + k * F / 2 + random.uniform(0.0, 0.004)      # the sender: twice a frame, not exactly
+        t = t0 + (k / 2 + A.CAMERA_SEND_AT) * F + random.uniform(0.0, 0.004)  # the sender: twice a frame, not exactly
         k += 1
         if t >= pose_at:                                      # the capture: a new pose, worked out from a frame
             age = random.uniform(0.0, 0.03)                   # that is a little old already
@@ -475,8 +477,8 @@ link.show(pose)
 a = link.next(100.001)
 b = link.next(100.012)
 c = link.next(100.001 + 1 / 32)
-check("two requests in the same frame of the game are one (the second is not sent), the next frame's differs",
-      a is not None and b is None and c is not None and c[1] != a[1], str((a, b, c)))
+check("two requests in the same frame of the game say the same (both are sent), the next frame's differs",
+      a is not None and b is not None and b[1] == a[1] and c is not None and c[1] != a[1], str((a, b, c)))
 check("the camera is worked out for the middle of the frame it will be used in (moving 3 m/s: 1.5 frames ahead of the pose)",
       abs(a[1]["px"] - 3.0 * 1.5 / 32) < 0.002, str(a[1]["px"]))
 # a pose far from where the camera is: put there at once, not flown there through whatever lies between
@@ -518,10 +520,12 @@ check("after CAMERA_MAX_FAILS failures in a row the log says so and nothing more
 
 # ---- whole replays -----------------------------------------------------------------------------------------
 
-def replay_of(folder):
-    """the newest replay of that map with a celebration room in it"""
+def replay_of(folder, fullest=False):
+    """the newest replay of that map with a celebration room in it (fullest: the biggest of the newest six - a match
+    with many players in it, where the newest may be one against one)"""
     lines, path = [], None
-    for path in sorted(glob.glob(os.path.join(A.replay_root(), folder, "*.echoreplay")), key=os.path.getmtime, reverse=True)[:6]:
+    newest = sorted(glob.glob(os.path.join(A.replay_root(), folder, "*.echoreplay")), key=os.path.getmtime, reverse=True)[:6]
+    for path in sorted(newest, key=os.path.getsize, reverse=True) if fullest else newest:
         with zipfile.ZipFile(path) as z:
             lines = z.read([n for n in z.namelist() if n.endswith(".echoreplay")][0]).split(b"\n")
         if len(lines) > 6000:
@@ -692,10 +696,12 @@ def whole_replays():
                 t2.frames = 0
                 feed(slot, t2, lines, shift=10_000, limit=30 * 60 * 3)
                 nums = [p[1].get("num") for p in slot.posts if p[0] == "/camera_mode" and p[1].get("mode") == "follow"]
-                check(tag + f": a game kept after the room gets the follow view, moved on in turn ({len(nums)} times)",
-                      len(nums) >= 3 and len(set(nums)) >= 2 and len([p for p in slot.posts if p[0] == "/camera_transform"]) <= 2, str(nums[:12]))
-    # fixed cameras switched off: trail views only (the same Dyson replay has fixed-camera views when they are on)
-    path, dyson = replay_of("dyson")
+                put = {(p[1]["px"], p[1]["py"], p[1]["pz"]) for p in slot.posts if p[0] == "/camera_transform"}
+                check(tag + f": a game kept after the room gets the follow view, moved on in turn ({len(nums)} times), and "
+                      f"our camera is not put anywhere new ({len(put)} place(s): the room shot it still had)",
+                      len(nums) >= 3 and len(set(nums)) >= 2 and len(put) <= 2, str((nums[:12], sorted(put)[:4])))
+    # fixed cameras switched off: trail views only (a full Dyson match has fixed-camera views when they are on)
+    path, dyson = replay_of("dyson", fullest=True)
     if dyson:
         A.CAMERA, A.CAMERA_FIXED = "director", False
         slot, t = FakeSlot(), T()

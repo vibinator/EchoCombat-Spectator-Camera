@@ -5,9 +5,9 @@
 camera_test.py checks the camera code by stepping it by hand. This checks spectator_camera.py as it runs: it is
 started in its own folder as a process of its own, and a stand-in on a port of this PC (6791 unless given) answers it
 as the game's API does. GET /session gives the frames of a saved match, POST /camera_mode, /camera_transform and
-/ui_visibility are taken, answered one to two of "its frames" later (it draws 30 a second unless --fps says
-otherwise) and noted; once it has been given the camera it reports the camera where it was last put, as the game
-does. Nothing is sent anywhere else.
+/ui_visibility are taken as one of "its frames" begins (it draws 30 a second unless --fps says otherwise, not
+quite evenly - see TAKING and JITTER below), answered as the next one begins and noted; once it has been given
+the camera it reports the camera where it was last put, as the game does. Nothing is sent anywhere else.
 
 The match is played in two parts, with a few seconds of "not in a match" between them:
 
@@ -29,6 +29,7 @@ import http.server
 import json
 import math
 import os
+import random
 import subprocess
 import sys
 import threading
@@ -43,11 +44,19 @@ import spectator_camera as S  # noqa: E402  (read only: which place a frame is, 
 GEO = S.camera_director.map_geometry if S.camera_director is not None else None
 FPS = int(sys.argv[sys.argv.index("--fps") + 1]) if "--fps" in sys.argv else 30
 GAME_FRAME = 1.0 / FPS    # the stand-in "draws" this many frames a second (30: a spectator game sharing a PC with others)
-# The share of the frames in which the camera moves that may go without a new camera. The program gives every frame
-# of the game one request, sent within half a frame of the frame before; one that comes later than that misses its
-# frame. Measured here 2026-11-12: at 30 frames a second 0.1 % and 1.7 % of them (two matches), at 60 a second, with
-# half the time to spare, 6 % to 19 %.
-HELD_MOST = 0.06 if FPS <= 40 else 0.25
+# How the stand-in takes requests - as the game does, by what a match recorded live on 2026-11-12 showed. It looks
+# at its connections as each of its frames begins: the answers that are due go out and the requests that have come
+# are taken. One that reaches it while it is still at that may be taken there and then or not until the next
+# frame - a toss-up (it is taken at once if it comes within a part of TAKING seconds, drawn anew for every request).
+# A camera request is used from the frame it is taken in and answered as the next one begins. And its frames are
+# not all of one length: each is up to JITTER longer or shorter than GAME_FRAME.
+TAKING = 0.0015
+JITTER = 0.07
+# The share of the frames in which the camera moves that may go without a new camera: a frame that gets none holds
+# the picture, and the next one jumps twice as far. Live on 2026-11-12 the sender of that day - a request the moment
+# the game's answers came, so right into the toss-up - left one frame in four without (the game's own camera: one
+# in a thousand); against this stand-in it left one in eight.
+HELD_MOST = 0.03 if FPS <= 40 else 0.10
 WAIT = 8.0                # seconds of the war rooms part 1 begins with (less if the wait was shorter)
 PLAY1 = 34.0              # seconds of play in part 1
 LET_GO, TAKE_BACK = 12.0, 20.0   # ... into which the settings file says "game", and "director" again
@@ -87,10 +96,14 @@ def load(path):
 
 
 def parts_of(times, places):
-    """(first frame of play after a wait in the war rooms, first frame of the celebration room), or None"""
+    """(first frame of play after a wait in the war rooms, first frame of the celebration room), or None. The play
+    must go on for the PLAY1 seconds of part 1: one against one, a match can be down to one player in the map within
+    seconds (7C2E5788, 2026-11-12), and there is then nothing for the camera to be put on."""
     room = next((i for i in range(len(places) - 30) if all(p == "room" for p in places[i:i + 30])), None)
-    go = next((i for i in range(1, len(places) - 300) if places[i] == "play" and places[i - 1] == "wait"
-               and places[max(0, i - 60):i].count("wait") >= 45 and places[i:i + 300].count("play") >= 240), None)
+    n = int(PLAY1 * S.FRAMERATE)
+    go = next((i for i in range(1, len(places) - n) if places[i] == "play" and places[i - 1] == "wait"
+               and places[max(0, i - 60):i].count("wait") >= 45 and places[i:i + 300].count("play") >= 240
+               and places[i:i + n].count("play") >= 0.9 * n), None)
     if room is None or go is None or times[room] - times[go] < PLAY1 + PLAY2:
         return None
     return go, room
@@ -116,8 +129,8 @@ for replay in candidates:
     if found:
         break
 if not found:
-    print("SKIP: no replay with a wait in the war rooms followed by play, and a celebration room at its end "
-          f"({len(candidates)} looked at)")
+    print(f"SKIP: no replay with a wait in the war rooms followed by {PLAY1:.0f} s of play, and a celebration room at its "
+          f"end ({len(candidates)} looked at)")
     sys.exit(0)
 if GEO is None:
     print("FAIL camera_director.py could not be loaded")
@@ -140,12 +153,42 @@ print(f"{os.path.basename(replay)[:21]} {mapname}: {len(times)} frames. Part 1: 
 
 # ---- the stand-in game -----------------------------------------------------------------------------------
 
+class Frames:
+    """The moments the stand-in's frames begin (see TAKING and JITTER)."""
+    lock = threading.Lock()
+    begin = [time.time()]
+    dice = random.Random(7)
+
+    @classmethod
+    def at(cls, t):
+        """(the number of the frame the moment t lies in, when that frame began)"""
+        with cls.lock:
+            while cls.begin[-1] <= t:
+                cls.begin.append(cls.begin[-1] + GAME_FRAME * (1.0 + cls.dice.uniform(-JITTER, JITTER)))
+            k = bisect.bisect_right(cls.begin, t) - 1
+            return k, cls.begin[k]
+
+    @classmethod
+    def begins(cls, k):
+        with cls.lock:
+            while len(cls.begin) <= k:
+                cls.begin.append(cls.begin[-1] + GAME_FRAME * (1.0 + cls.dice.uniform(-JITTER, JITTER)))
+            return cls.begin[k]
+
+    @classmethod
+    def takes(cls, t):
+        """The number of the frame in which a request that came at the moment t is taken."""
+        k, began = cls.at(t)
+        with cls.lock:
+            return k if t - began < TAKING * cls.dice.random() else k + 1
+
+
 class Game:
     t0 = None           # when the match begins to be played (None: not yet - "not in a match")
     mode = None         # the camera mode last asked for
     pose = None         # where the camera was last put in "api" mode
     overlay = True
-    posts = []          # (seconds after the start, path, payload, what the players were doing then)
+    posts = []          # (seconds after the start, path, payload, what the players were doing then, the frame it is used from)
     samples = []        # the players of every frame given: [(player, head position, velocity)]
     dropped = 0         # connections the program dropped instead of closing
     lock = threading.Lock()
@@ -204,17 +247,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.answer(400, b"{}")
             return
         el, i, phase = Game.now()
-        t = time.time()
-        drawn = math.floor(t / GAME_FRAME)  # which of the stand-in's frames it came in
+        taken = Frames.takes(time.time())  # which of the stand-in's frames takes it: the one that uses it first
         with Game.lock:
-            Game.posts.append((el, self.path, payload, phase, drawn))
+            Game.posts.append((el, self.path, payload, phase, taken))
             if self.path == "/camera_mode":
                 Game.mode = payload.get("mode")
             elif self.path == "/camera_transform":
                 Game.pose = (payload.get("px"), payload.get("py"), payload.get("pz"))
             elif self.path == "/ui_visibility":
                 Game.overlay = bool(payload.get("enabled"))
-        time.sleep(max(0.0, (drawn + 2) * GAME_FRAME - time.time()))  # answered when the frame after next begins
+        time.sleep(max(0.0, Frames.begins(taken + 1) - time.time()))  # answered as the frame after that begins
         self.answer(200, b"{}")
 
 
@@ -370,7 +412,7 @@ cuts, held, speeds, turns, steps, cam = 0, 0, [], [], [], None
 for k in range(min(shown), max(shown) + 1) if shown else ():
     new = shown.get(k)
     if new is None:
-        steps.append((0.0, 0.0) if cam is not None else None)  # (no new camera in this frame)
+        steps.append("none" if cam is not None else None)  # (this frame was given no camera)
         continue
     if cam is None or new[3] != cam[3] or new[0] - cam[0] > 0.5:
         steps.append(None)  # (the first of a stretch)
@@ -387,11 +429,15 @@ for k in range(min(shown), max(shown) + 1) if shown else ():
 
 
 def moving(s):
-    return s is not None and (s[0] > 0.01 or s[1] > 0.03)
+    return isinstance(s, tuple) and (s[0] > 0.01 or s[1] > 0.03)
 
 
-for i in range(1, len(steps) - 1):
-    held += steps[i] == (0.0, 0.0) and moving(steps[i - 1]) and moving(steps[i + 1])
+# Frames that were given no camera while it was moving: those between two frames that were given one (at most a
+# third of a second apart) in both of which it moved. (A camera that stands still is sent too, the same again.)
+got = [i for i, s in enumerate(steps) if s != "none"]
+for a, b in zip(got, got[1:]):
+    if 1 < b - a <= 12 and moving(steps[a]) and moving(steps[b]):
+        held += b - a - 1
 turns = sorted(s[1] / GAME_FRAME for s in steps if moving(s))
 speeds = sorted(s[0] / GAME_FRAME for s in steps if moving(s))
 seconds = {int(p[0]) for p in moves}
@@ -404,9 +450,12 @@ if turns:
           f"{speeds[len(speeds) // 2]:.1f} m/s in the middle, {speeds[int(len(speeds) * 0.99)]:.1f} at most but for 1 %",
           share <= HELD_MOST and turns[int(len(turns) * 0.99)] <= S.CAMERA_MAX_TURN * 2.2
           and speeds[int(len(speeds) * 0.99)] <= 45.0)
+    # The sender takes the game's frame time from the moments its answers come: has it got it right? It sends two
+    # requests for every frame it believes in.
     rate = sorted(sum(1 for p in moves if int(p[0]) == s) for s in seconds)
-    print(f"     (camera requests a second while it places the camera: {rate[len(rate) // 2]} in the middle, {rate[-1]} at "
-          f"most; the stand-in draws {1 / GAME_FRAME:.0f} frames a second)")
+    check(f"play: the camera is sent twice for every frame of the game ({rate[len(rate) // 2]} requests a second in the "
+          f"middle, {rate[len(rate) // 4]} to {rate[-1]} but for the fewest quarter of the seconds; the stand-in draws "
+          f"{FPS} frames a second)", 1.7 * FPS <= rate[len(rate) // 2] <= 2.3 * FPS and rate[len(rate) // 4] >= 1.5 * FPS)
 
 # the settings file
 if own_settings:
@@ -434,8 +483,8 @@ for p in posts:
         if not shots or shots[-1][1] != at:
             shots.append((p[0], at, p[2]["fovy"]))
 wanted = [(s[1], s[3]) for s in S.ROOM_SHOTS]
-if shots and shots[0][0] - room_at < 0.3 and math.dist(shots[0][1], wanted[0][0]) > 0.01:
-    del shots[0]  # (a last camera of the map, on its way when the players arrived: worked out from the frame before)
+while shots and shots[0][0] - room_at < 0.3 and math.dist(shots[0][1], wanted[0][0]) > 0.01:
+    del shots[0]  # (the last cameras of the map, on their way when the players arrived: worked out from frames before)
 check(f"celebration room: the game's overlay is switched off, {(ui[0][0] - room_at) if ui else -1:.1f} s after the players arrive",
       ui and ui[0][2] == {"enabled": False} and ui[0][0] - room_at < 2.0)
 check(f"celebration room: the two room shots and nothing else - {[tuple(s[1]) for s in shots]}, the second "

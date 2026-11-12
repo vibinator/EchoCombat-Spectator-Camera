@@ -72,11 +72,17 @@ The game's API on its `-httpport` (6721 unless given):
 * `{"mode": "follow", "num": n}` is the game's own third-person view of a player. It cannot be directed: it does not
   stay on the player it is given, and `n` is neither the player's place in `/session` nor its `playerid`.
 * `POST /ui_visibility {"enabled": false}` switches the game's overlay off.
-* The game answers a request one to two of its frames after it arrives, so one request at a time reaches every second
-  frame only (a game drawing 32 frames a second then takes a new camera 16 times a second, and the picture judders).
-  `CameraLink` sends on six connections in turn, about two requests for every frame of the game, each worked out for
-  the middle of the frame it will be used in. It turns like a camera on a tripod (round, and up or down), eased,
-  never faster than 80 degrees a second and never steeper than 75 degrees.
+* The game looks at its connections as each of its frames begins: it takes the requests that have come and answers
+  each one to two frames after it arrived. So one request at a time reaches every second frame only (a game drawing
+  32 frames a second then takes a new camera 16 times a second, and the picture judders), and a request that arrives
+  just as a frame begins is used in that frame or the next, a toss-up (sent the moment the game's answers came, the
+  camera stood still for a frame in one frame in four of those it moved in, by what the game reports in
+  `player.vr_position`, and went twice as far in the next). `CameraLink` sends on six connections in turn, two
+  requests for every frame of the game - 0.2 and 0.7 of a frame after the game's answers came, both worked out for
+  the middle of the frame that begins next. Two, because the frame time is learnt from the moments the answers
+  come: with requests half a (believed) frame apart they keep coming at every frame until what is believed is
+  right. It turns like a camera on a tripod (round, and up or down), eased, never faster than 80 degrees a second
+  and never steeper than 75 degrees.
 
 `/session` in Echo Combat gives every player's head, hands and velocity 30 times a second, and where the game's
 camera is (`player.vr_position`). Who has just been killed (`last_kill`) and the per-player `stats` come from the
@@ -116,12 +122,15 @@ a player from the body it leaves behind for 6.7 s. `last_kill` gives the two pla
   map, and that guess is wrong for 6-20 % of real kill lines.
 * **What the game does with the camera** cannot be tested without a game: whether it takes a new camera for every
   frame it draws depends on the timing of a real game's frames. `live_test.py` checks what is sent and when, against
-  a stand-in that answers as the game does; it cannot show the picture.
-* **A game drawing 60 frames a second or more** gets a new camera less evenly than one drawing 30. Against the
-  stand-in at 30 frames a second 0.1-1.7 % of the frames in which the camera was moving went without a new camera
-  (the picture holds for a frame, then moves twice as far); at 60 a second it was 6-19 % (`python live_test.py
-  --fps 60`). Every frame is sent one request, and one that leaves a few milliseconds late misses its frame. Sending
-  each camera twice would give every frame two chances; that has not been tried against a real game.
+  a stand-in that takes requests the way a real game was seen to (as each of its frames begins; one that arrives
+  just then goes either way); it cannot show the picture. The first stand-in was kinder than the game - it took
+  every request the moment it came - and passed a sender that, live, left one frame in four of those the camera
+  moved in without a new camera (the picture holds for a frame, then moves twice as far). What a real game did with
+  its camera it says itself: `player.vr_position` and `vr_forward` in `/session`, read once for every frame.
+* **Frame rates.** Against the stand-in at 30, 32 and 60 frames a second no frame in which the camera was moving
+  went without a new camera (`python live_test.py --fps 60`). The requests are timed by sleeping, which is good to a
+  fraction of a millisecond; a game drawing many more frames than 60 a second leaves little room for that, and that
+  has not been tried.
 * **A game that cannot keep up** (several games on one PC) shows every player jumping ahead along its flight every
   few seconds. That is in the game's own picture; no camera hides it.
 * On Dyson the map model stops at x = +-66 m while players reach +-105 m: no wall guesses out there.
