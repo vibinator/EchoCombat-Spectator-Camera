@@ -10,9 +10,9 @@ python spectator_camera.py --port 6722      # the game was started with -httppor
 python spectator_camera.py --replay FILE    # no game: run over a saved .echoreplay and list what it would show
 ```
 
-Python 3.9 or newer, nothing else to install. The game must be a spectator (`echovr.exe -spectatorstream`) with API
-access switched on (`"EnableAPIAccess": true` in `settings_mp_v2.json`). Stop it with Ctrl+C: the game is left in its
-own follow view (the game never takes its camera back by itself).
+Python 3.9 or newer, nothing else to install (run on 3.9.13 and 3.15.2). The game must be a spectator
+(`echovr.exe -spectatorstream`) with API access switched on (`"EnableAPIAccess": true` in `settings_mp_v2.json`).
+Stop it with Ctrl+C: the game is left in its own follow view (the game never takes its camera back by itself).
 
 This is the camera of the ECRanked recorder, which records and streams public Echo Combat matches. The code here is
 generated from the recorder's (`export_camera_project.py` there), so it is the same camera; this project runs it for
@@ -91,8 +91,9 @@ a player from the body it leaves behind for 6.7 s. `last_kill` gives the two pla
 | `spectator_camera.py` | The program: the sender (`CameraLink`), the celebration room and war room handling, and the loop that reads `/session`. Generated from the recorder. |
 | `camera_director.py` | Decides what to show during play. Talks to nothing: `Director.tick(frame, now)` is given a `/session` frame and leaves the wanted camera in `pose`. |
 | `map_geometry.py` | Generated data: a wall grid per map (0.5 m cells), the game's fixed cameras, payload routes, capture points. |
-| `camera_test.py` | Checks, no game needed: `python camera_test.py --quick`; without `--quick` it also runs four whole replays. |
-| `camera_sim.py` | The comparison with the game's own camera over saved matches. |
+| `camera_test.py` | Checks of the camera code, no game needed: `python camera_test.py --quick`; without `--quick` it also runs four whole replays. |
+| `live_test.py` | Checks the program as it runs, no game needed: starts `spectator_camera.py` against a stand-in for a game that plays a saved match in real time (war rooms, play, the settings file, celebration room, Ctrl+C), and checks every request it sent. About 100 s. |
+| `camera_sim.py` | The comparison with the game's own camera over saved matches. By default it takes replays from before 2026-11-12, when the recorder still left the camera to the game; name replays to run it on others. |
 | `build_static_cameras.py`, `build_map_geometry.py` | How `map_geometry.py` is made (see below). |
 | `ecranked_paths.py` | Where the test scripts look for replays: `data/Replays/<map>/*.echoreplay`, or under the `ECRANKED_DIR` folder. |
 
@@ -114,7 +115,13 @@ a player from the body it leaves behind for 6.7 s. `last_kill` gives the two pla
   map, inside a pillar). They are only used to guess whether a wall is between two points known to be inside the
   map, and that guess is wrong for 6-20 % of real kill lines.
 * **What the game does with the camera** cannot be tested without a game: whether it takes a new camera for every
-  frame it draws depends on the timing of a real game's frames.
+  frame it draws depends on the timing of a real game's frames. `live_test.py` checks what is sent and when, against
+  a stand-in that answers as the game does; it cannot show the picture.
+* **A game drawing 60 frames a second or more** gets a new camera less evenly than one drawing 30. Against the
+  stand-in at 30 frames a second 0.1-1.7 % of the frames in which the camera was moving went without a new camera
+  (the picture holds for a frame, then moves twice as far); at 60 a second it was 6-19 % (`python live_test.py
+  --fps 60`). Every frame is sent one request, and one that leaves a few milliseconds late misses its frame. Sending
+  each camera twice would give every frame two chances; that has not been tried against a real game.
 * **A game that cannot keep up** (several games on one PC) shows every player jumping ahead along its flight every
   few seconds. That is in the game's own picture; no camera hides it.
 * On Dyson the map model stops at x = +-66 m while players reach +-105 m: no wall guesses out there.

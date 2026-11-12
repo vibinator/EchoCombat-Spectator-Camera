@@ -5,7 +5,8 @@
     python spectator_camera.py --replay FILE     no game: runs over a saved .echoreplay and lists what it would show
 
 The game must be a spectator (echovr.exe -spectatorstream) with API access switched on ("EnableAPIAccess": true in
-settings_mp_v2.json, or the in-game setting). Python 3.9 or newer; nothing else to install.
+settings_mp_v2.json, or the in-game setting). Python 3.9 or newer; nothing else to install. No game at hand:
+python camera_test.py checks the camera code, python live_test.py runs this program against a stand-in for a game.
 
 What it does, in an Echo Combat match:
   * during play it follows the action: a camera on the path a player has just flown (the one place that is
@@ -823,6 +824,8 @@ def run_live(port):
             while (link.requests or link.asked is not None) and time.time() < deadline:
                 time.sleep(0.05)
         stopEvent.set()
+        if link is not None and link.thread is not None:
+            link.thread.join(1.0)  # (it closes its connections to the game; left to the end of the program they are dropped)
         if conn is not None:
             conn.close()
 

@@ -325,6 +325,12 @@ def main():
         paths = newest(int(args[1]) if len(args) > 1 else 2)
     else:
         paths = fullest(int(args[0]) if args else 2)
+    if not paths:
+        print(f"No replays to compare: none in {A.replay_root()} (<map>/*.echoreplay) recorded before "
+              f"{datetime.fromtimestamp(OWN_CAMERA_FROM):%Y-%m-%d %H:%M}.\nReplays the ECRanked recorder made after that "
+              "have this camera in them, not the game's own, so the two cannot be compared in them.\nTo run over a replay "
+              "all the same (the director's own numbers still hold), name it:  python camera_sim.py <replay> ...")
+        return
     tot = {"game": [0, 0, 0], "director": [0, 0, 0]}
     extra = dict(dur=0.0, body=0.0, body_late=0.0, cuts=0, still=[], static=[], follow=[], crowd_static=[], turn99=[],
                  subj=[], jolt=[], dist=[])
