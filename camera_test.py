@@ -20,6 +20,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 try:
     import APICapture as A  # noqa: E402  (in the recorder)
+    # These checks must not add lines to a recorder log: a log left next to these scripts is taken for the
+    # recorder's own by its other tools (decode_events.py, e2e_test.py) and hides the real one.
+    A.LOG_FILE = None
 except ImportError:
     import spectator_camera as A  # noqa: E402  (in the standalone project: the same camera code, see its README)
 
