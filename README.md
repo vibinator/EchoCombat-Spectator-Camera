@@ -14,6 +14,12 @@ Python 3.9 or newer, nothing else to install (run on 3.9.13 and 3.15.2). The gam
 (`echovr.exe -spectatorstream`) with API access switched on (`"EnableAPIAccess": true` in `settings_mp_v2.json`).
 Stop it with Ctrl+C: the game is left in its own follow view (the game never takes its camera back by itself).
 
+**What it needs to run: `spectator_camera.py`, `camera_director.py`, `map_geometry.py` and `map_free.py` in one
+folder, and nothing else** - no replay files, no data folder, no files of the recorder's. The map data (walls, the
+game's fixed cameras, where players have been) is inside `map_geometry.py` and `map_free.py`. Saved replays are used
+only by the tests' whole-match checks (skipped when there are none), `live_test.py` (which plays one as the game),
+`camera_sim.py` and the `build_` scripts that remake the map data.
+
 This is the camera of the ECRanked recorder, which records and streams public Echo Combat matches. The code here is
 generated from the recorder's (`export_camera_project.py` there), so it is the same camera; this project runs it for
 one game without recording anything.
@@ -24,8 +30,17 @@ one game without recording anything.
   damage dealt, a kill just made, being on the payload or the capture point). Every view that could be shown is
   weighed by the scores of the players that would be in its picture, and the best is held 8-25 s (a killer 3 s longer,
   a player just killed 1.2 s). Two kinds of view:
-  * the **trail view** of a player: a camera on the path that player has just flown - where a player's head has just
-    been is the one place that is certainly open space inside the map. It behaves like an operator on a leash: it
+  * the **view of a player, from behind it**: a camera 3-6 m behind the way the player faces, up to 60 degrees to
+    either side, a little above, at a place players' heads have been in many saved matches (`map_free.py`: half-metre
+    cubes visited in 20 of the 28,000 replays it was made from; a line of sight must pass through cubes visited in 8,
+    and show no wall by the map models). Of those places it prefers the ones whose picture holds more of the other
+    players who are fighting, and it aims part of the way from what its player aims at to the middle of that fight.
+    It stays where it is while that is nearly as good as the best place (a head looking about does not swing it),
+    flies to a better one in a straight line through such cubes - the line to its player swinging round no faster
+    than 60 degrees a second, so its player stays in the picture - and cuts when there is no such line or the new
+    place is more than 120 degrees round its player.
+  * where no such place is known, the **trail view**: a camera on the path that player has just flown - where a
+    player's head has just been is certainly open space inside the map. It behaves like an operator on a leash: it
     starts 2.5-6 m back, at the place from which it looks most the way the player looks, then stands still and only
     turns while the player is within 6 m with a clear line. It follows along the path when the player gets further
     away, comes nearer when a wall is on the line, and backs away the way the player came when the player comes too
@@ -35,14 +50,18 @@ one game without recording anything.
     with the direction their makers pointed them): when it has a clear line to three or more players of both teams
     and holds about as much of the action as the best trail view - or shows a crowd: four or more players of both
     teams close together, fighting. It stays up to 20 s on a crowd.
-* **War rooms.** Before a match and between rounds everybody is in the two war rooms; the camera is given to the
-  game's follow view then, which is with a player.
+* **War rooms.** Before a match and between rounds everybody is in the two war rooms, 250 m outside the map. A camera
+  of its own stands still there, 5-14 m from the middle of one room's players and a little above them, at a place
+  players have been, turned and zoomed to hold them; it shows one room for 12 s, then the other, and moves within a
+  room only when it no longer holds most of its players. Where it finds no such place it gives the camera to the
+  game's follow view, which slides about behind one player.
 * **Celebration room.** When the match is over: the players in front of the scoreboard for 6 s, then the scores close
   up, with the game's overlay switched off (on payload maps the "TEAM WINNER" banner would cover the board).
 
-Each part can be switched off: `--camera room` (only the celebration room), `--no-room`, `--no-fixed`,
-`--no-war-rooms`, or a file `spectator_camera.settings.json` next to the program with any of
-`{"camera": "director" | "room" | "game", "camera_room": true, "camera_fixed": true, "camera_war_rooms": true}`.
+Each part can be switched off: `--camera room` (only the celebration room), `--no-room`, `--no-behind` (the trail
+view only), `--no-fixed`, `--no-war-rooms`, `--no-war-own` (the game's follow view in the war rooms), or a file
+`spectator_camera.settings.json` next to the program with any of `{"camera": "director" | "room" | "game",
+"camera_room": true, "camera_behind": true, "camera_fixed": true, "camera_war_rooms": true, "camera_war_own": true}`.
 That file is read again every 5 seconds, so `{"camera": "game"}` makes it let go in the middle of a match.
 
 ## How well it does
@@ -58,9 +77,13 @@ the game's own camera showed in the same match (`camera_sim.py`). On the two ful
 | a cut | every 11-17 s, a tenth of its shots under half a second | every 8 s, median shot 6-8 s |
 
 The game's camera is judged more generously there (anybody within 50 degrees of the middle of its picture counts),
-and whether a wall is in the way is a guess from the map models for both. The camera stands still 47 % of the time
-and is on a fixed camera 15 % of it. These are numbers from saved matches, not a judgement of the picture: see
-"Limits".
+and whether a wall is in the way is a guess from the map models for both. That table is of the trail view alone
+(2026-11-12). With the view from behind the player (2026-11-13), over 32 saved matches in the recorder's own
+simulation: the camera is behind its player (within 60 degrees of the way it faces) 83 % of the time where the trail
+view was 57 %, in front of it 7 % where it was 25 %; kills with the killer or the victim in the picture 90 %, both
+72 %; of the players who are fighting, 62 % are in the picture; a cut every 6.8 s; nobody in the picture for 0.4 s
+or more about once in ten minutes. On the strips of pictures of its first live match the recorder's owner marked 35
+of 39 as right. These are numbers from saved matches, not a judgement of the picture: see "Limits".
 
 ## How the camera is set
 
@@ -97,15 +120,18 @@ a player from the body it leaves behind for 6.7 s. `last_kill` gives the two pla
 | `spectator_camera.py` | The program: the sender (`CameraLink`), the celebration room and war room handling, and the loop that reads `/session`. Generated from the recorder. |
 | `camera_director.py` | Decides what to show during play. Talks to nothing: `Director.tick(frame, now)` is given a `/session` frame and leaves the wanted camera in `pose`. |
 | `map_geometry.py` | Generated data: a wall grid per map (0.5 m cells), the game's fixed cameras, payload routes, capture points. |
+| `map_free.py` | Generated data: per map, the half-metre cubes players' heads have been in (in the map, and in its two war rooms), as grids of bits - where the camera may stand and see through. |
 | `camera_test.py` | Checks of the camera code, no game needed: `python camera_test.py --quick`; without `--quick` it also runs four whole replays. |
 | `live_test.py` | Checks the program as it runs, no game needed: starts `spectator_camera.py` against a stand-in for a game that plays a saved match in real time (war rooms, play, the settings file, celebration room, Ctrl+C), and checks every request it sent. About 100 s. |
 | `camera_sim.py` | The comparison with the game's own camera over saved matches. By default it takes replays from before 2026-11-12, when the recorder still left the camera to the game; name replays to run it on others. |
 | `build_static_cameras.py`, `build_map_geometry.py` | How `map_geometry.py` is made (see below). |
+| `build_map_free.py` | How `map_free.py` is made (see below). |
 | `ecranked_paths.py` | Where the test scripts look for replays: `data/Replays/<map>/*.echoreplay`, or under the `ECRANKED_DIR` folder. |
 
 ## Rebuilding the map data
 
-`map_geometry.py` is in the repository, so this is only for a changed map or better data.
+`map_geometry.py` and `map_free.py` are in the repository, so this is only for a changed map or better data. Both
+need saved replays (`data/Replays/<map>/*.echoreplay`, or under the `ECRANKED_DIR` folder); the program itself does not.
 
 1. `python build_static_cameras.py` reads old replays (recorded with the game's own camera) and keeps every place the
    camera stood still in three or more of them: the level makers' fixed cameras. Writes `static_cameras.json`.
@@ -113,6 +139,10 @@ a player from the body it leaves behind for 6.7 s. `last_kill` gives the two pla
    [3D replay viewer](https://github.com/vibinator/EchoCombat-Replay-Stats) (`app/frontend/public/maps3d/*.glb`, put
    them in a folder `maps3d` here) into wall grids, clears every cell a player has flown through, and prints how
    often real kills have a clear line by the grid (80-94 %, against 36-52 % for random pairs of enemies).
+3. `python build_map_free.py count` reads all the saved replays, 1,000 of each map at a time, and counts in how many
+   of them each half-metre cube had a player's head in it (`free_space/`; run it again to add new replays);
+   `python build_map_free.py rooms` does the same for the war rooms (1,500 replays a map); `python build_map_free.py
+   pack` writes `map_free.py` from those counts (8 replays for a line of sight to pass, 20 for the camera to stand).
 
 ## Limits
 
@@ -134,6 +164,10 @@ a player from the body it leaves behind for 6.7 s. `last_kill` gives the two pla
 * **A game that cannot keep up** (several games on one PC) shows every player jumping ahead along its flight every
   few seconds. That is in the game's own picture; no camera hides it.
 * On Dyson the map model stops at x = +-66 m while players reach +-105 m: no wall guesses out there.
+* **Where players have been is no wall model either.** Half-metre cubes cannot see a thin wall, and players fly
+  through doors that are shut at other times; on 32 pictures labelled by hand it found none of the five that were
+  blocked. It says only that a place is inside the map. In the war rooms players stand about in a small part of the
+  room, so a line across its middle counts there when half of it is through visited cubes.
 
 ## Licence
 

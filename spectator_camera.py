@@ -5,16 +5,19 @@
     python spectator_camera.py --replay FILE     no game: runs over a saved .echoreplay and lists what it would show
 
 The game must be a spectator (echovr.exe -spectatorstream) with API access switched on ("EnableAPIAccess": true in
-settings_mp_v2.json, or the in-game setting). Python 3.9 or newer; nothing else to install. No game at hand:
-python camera_test.py checks the camera code, python live_test.py runs this program against a stand-in for a game.
+settings_mp_v2.json, or the in-game setting). Python 3.9 or newer; nothing else to install, and no other files: it
+needs only camera_director.py, map_geometry.py and map_free.py beside it (the map data is inside those). No game at
+hand: python camera_test.py checks the camera code, python live_test.py runs this program against a stand-in for a
+game (that one plays a saved replay as the game).
 
 What it does, in an Echo Combat match:
-  * during play it follows the action: a camera on the path a player has just flown (the one place that is
-    certainly open space inside the map), standing still while that player is near, following when it gets away,
-    aimed at what the player is looking at or shooting at - or one of the game's own fixed cameras when many
-    players are fighting in one place (camera_director.py)
-  * before a match and between rounds, when everybody is in the war rooms, it stays with the players (the game's
-    own follow view)
+  * during play it follows the action: a camera behind the player worth watching, in space players have been in
+    (map_free.py), with as much of the fighting around that player in the picture as it can get - or on the path
+    the player has just flown where no such place is known - standing still while the player is near, following
+    when it gets away; or one of the game's own fixed cameras when many players are fighting in one place
+    (camera_director.py)
+  * before a match and between rounds, when everybody is in the war rooms, a steady camera of its own there,
+    holding one room's players, then the other's
   * when the match is over it shows the players in the celebration room and then the scoreboard, close enough to
     read
 
@@ -55,7 +58,8 @@ def log_error(context):
 
 
 try:
-    import camera_director  # what to show during play; imports map_geometry (walls, the game's fixed cameras)
+    import camera_director  # what to show during play; imports map_geometry (walls, the game's fixed cameras) and
+    #                         map_free (where players have been: places for the camera, the war rooms)
 except Exception:  # without it the celebration room shots and the war rooms still work
     log_error("loading camera_director.py - following the action is off")
     camera_director = None
@@ -81,11 +85,18 @@ def replay_root():
 # game's own third-person view of a player. Once set, the game never takes the camera back by itself.
 CAMERA = "director"
 # Parts of that which can be switched off one by one (the "Spectator camera" check list in the window; settings file
-# keys "camera_room", "camera_fixed", "camera_war_rooms"). All of it is read again every few seconds while recording.
+# keys "camera_room", "camera_fixed", "camera_war_rooms", "camera_war_own", "camera_behind"). All of it is read again
+# every few seconds while recording.
 CAMERA_ROOM = True        # the celebration room shots (off: with "director" the game's follow view there)
 CAMERA_FIXED = True       # the director may use the game's own fixed cameras (a crowd fighting in one place)
 CAMERA_WAR_ROOMS = True   # with "director": the camera goes to the players in the war rooms (off: it stays in the map)
-CAMERA_PARTS = (("camera_room", "CAMERA_ROOM"), ("camera_fixed", "CAMERA_FIXED"), ("camera_war_rooms", "CAMERA_WAR_ROOMS"))
+CAMERA_WAR_OWN = True     # ... and there it is the recorder's own, standing still and holding the room's players (off:
+                          # the game's follow view of one player, as it was until 2026-11-13 - "it randomly went to
+                          # the side")
+CAMERA_BEHIND = True      # with "director": the camera stands behind its player where players have been (off: only on
+                          # the player's own path, as it was until 2026-11-13)
+CAMERA_PARTS = (("camera_room", "CAMERA_ROOM"), ("camera_fixed", "CAMERA_FIXED"), ("camera_war_rooms", "CAMERA_WAR_ROOMS"),
+                ("camera_war_own", "CAMERA_WAR_OWN"), ("camera_behind", "CAMERA_BEHIND"))
 
 # Celebration room. When a match ends the players are moved there (the same place on all four maps, ~190 m from the
 # map) for ~25 s. The game's own camera only goes along when it happened to be following a player (5 of 8 matches
@@ -113,6 +124,7 @@ ROOM_HIDE_UI = True                  # switch the game's overlay (the winner ban
                                      # room and on again after it: the scoreboard is part of the room, not the overlay
 ROOM_CHECK_EVERY = FRAMERATE // 2    # frames between looks for the celebration room by ROOM_CLOSE_AFTER
 ROOM_MIN_PLAY = 30                   # seconds of this match recorded before the room is looked for
+ROOM_REPOST = 2.0                    # a camera that stands still is sent again this often
 ROOM_LEFT_AFTER = 2.0                # seconds without the players in the room before the room shots are given up
 ROOM_AGAIN_AFTER = 90.0              # ... and they are not started again sooner than this after that
 
@@ -129,28 +141,22 @@ FOLLOW_AFTER = 1.0                   # seconds the director must have had nothin
                                      # follow view takes over (the camera stands still meanwhile; a round begins with
                                      # the follow view anyway: it comes from the war rooms)
 FOLLOW_MIN = 2.5                     # ... and seconds that view then stays at least: no flicking there and back
+FOLLOW_ASTRAY = 15.0                 # metres from every player there is at which the follow view is with nobody (it was
+FOLLOW_SETTLE = 0.5                  # given a player that is not there) - after this many seconds it is given the next
+                                     # (the game's camera is with the player asked for within 0.4 s; 1.0 until
+                                     # 2026-11-13, when the owner marked that second "This appears to be out of bounds")
 
-# Sending the camera (CameraLink). The game looks at its connections as each of its frames begins: it takes the
-# requests that have come and sends its answers, each one to two frames after its request arrived. So one request at
-# a time reached it on every second frame only: live, a game drawing 32 frames a second took a new camera 16 times a
-# second and the picture juddered (E7F3D560, 2026-11-12). Requests therefore go out on several connections, two for
-# every frame of the game, both with the camera for the frame that begins next - and both well inside the frame
-# before. Sent the moment the game's answers came (7C2E5788, the same day) a request reached the game while it was
-# still taking that frame's requests, and it was a toss-up whether it was used in that frame or the next: by the
-# game's own account its camera then stood still for a frame in one frame in four of those it moved in and went
-# twice as far in the next, where the game's own camera does that in one frame in a thousand (D7CD17BE).
-# Two a frame, not one: the frame time is learnt from the moments the answers come, and with requests half a
-# (believed) frame apart the answers keep coming at every frame of the game until what is believed is right. With
-# one a frame a sender that took the frames for three times as long as they are sent a camera every third frame,
-# was answered every third frame and saw itself confirmed (a test run of 2026-11-12: 10 cameras a second).
+# Sending the camera (CameraLink). The game answers a request one to two of its frames after it arrives, so one
+# request at a time reached it on every second frame only: live, a game drawing 32 frames a second took a new camera
+# 16 times a second and the picture juddered (E7F3D560, 2026-11-12). So requests go out on several connections, two
+# for every frame of the game, each worked out for the frame it will be used in.
 CAMERA_TICK_EVERY = 1                # frames between camera ticks (each parses the frame: ~0.5 ms)
 CAMERA_CONNECTIONS = 6               # connections the camera is sent on in turn
-CAMERA_SEND_AT = 0.2                 # how far into a frame of the game the camera for its next frame is sent (0..1),
-                                     # and again half a frame later: clear of the moments the game takes its requests
-                                     # (its frames are not all of one length: live 30-36 ms around 31.5)
 CAMERA_EASE = 0.15                   # seconds over which a correction to where the camera should be is taken up
 CAMERA_TURN = 0.4                    # seconds the camera takes to turn towards what it should look at (smooth turns)
 CAMERA_MAX_TURN = 80.0               # ... and the most it turns, degrees a second (the game's own camera: p99 154-188)
+CAMERA_DEAD = 8.0                    # degrees off the middle of the picture within which it does not turn at all: no
+                                     # quick side to side ("for the camera operator, prevent quick side to side motions")
 CAMERA_MAX_PITCH = 75.0              # degrees up or down the camera looks at most: straight up or down a level camera
                                      # has no left and the picture would spin (what it looks at is then 15 degrees off
                                      # the middle of a picture 60 degrees high)
@@ -263,27 +269,47 @@ def players_place(frame, shots=False):
     rooms - before the match, between rounds) or None (nobody there). Returns (place, number of players).
     `shots`: the celebration room shots are on. Then players anywhere in that room count (they do not stay in front
     of the scoreboard), and so does a room everybody has left the match from: the scoreboard is still there."""
-    heads = []
+    heads, listed = heads_there(frame)
+    if not heads:
+        return ("room" if shots else None), listed
+    inRoom = sum(all(lo <= pos[i] <= hi for i, (lo, hi) in enumerate(ROOM_BOX)) for pos in heads)
+    if inRoom >= max(1, len(heads) * 0.6):
+        return "room", listed
+    if shots:
+        near = sum(sum((pos[i] - ROOM_CENTRE[i]) ** 2 for i in range(3)) ** 0.5 < ROOM_NEAR for pos in heads)
+        if near >= max(1, len(heads) * 0.5):
+            return "room", listed
+    inMap = sum((pos[0] ** 2 + pos[1] ** 2 + pos[2] ** 2) ** 0.5 < MAP_RADIUS for pos in heads)
+    if inMap == 0:
+        return "wait", listed
+    if listed >= 2:
+        return "play", listed
+    return None, listed
+
+
+def not_loaded(p):
+    """A player the game lists before it has loaded in: its head at exactly 0, 0, 0 (the same test as
+    camera_director.not_loaded - that module may be missing). The hands are there too, until the last frame or two
+    before it appears in its war room: then they are already where its arms hold them, round a head still at 0, 0, 0
+    (99E02AD5, 2026-11-12: two such frames)."""
+    v = (p.get("head") or {}).get("position")
+    return isinstance(v, list) and len(v) == 3 and not any(v)
+
+
+def heads_there(frame):
+    """(where the heads of a /session frame's players are, how many players it lists). A player that has not loaded
+    in yet is listed, at exactly 0, 0, 0 - the middle of the map, where it is not: it has no place. (A2A5A526,
+    2026-11-12: one such player for 24 s before the match, the other in its war room. Taken for a player in the map,
+    it kept the camera out of the war room, and the game's follow view of it is inside the map's geometry: black.)"""
+    heads, listed = [], 0
     for team in (frame.get("teams") or [])[:2]:
         for p in team.get("players") or []:
             pos = (p.get("head") or {}).get("position")
             if isinstance(pos, list) and len(pos) == 3:
-                heads.append(pos)
-    if not heads:
-        return ("room" if shots else None), 0
-    inRoom = sum(all(lo <= pos[i] <= hi for i, (lo, hi) in enumerate(ROOM_BOX)) for pos in heads)
-    if inRoom >= max(1, len(heads) * 0.6):
-        return "room", len(heads)
-    if shots:
-        near = sum(sum((pos[i] - ROOM_CENTRE[i]) ** 2 for i in range(3)) ** 0.5 < ROOM_NEAR for pos in heads)
-        if near >= max(1, len(heads) * 0.5):
-            return "room", len(heads)
-    inMap = sum((pos[0] ** 2 + pos[1] ** 2 + pos[2] ** 2) ** 0.5 < MAP_RADIUS for pos in heads)
-    if inMap == 0:
-        return "wait", len(heads)
-    if len(heads) >= 2:
-        return "play", len(heads)
-    return None, len(heads)
+                listed += 1
+                if not not_loaded(p):
+                    heads.append(pos)
+    return heads, listed
 
 
 class CameraLink:
@@ -292,13 +318,11 @@ class CameraLink:
 
     The capture thread says what is wanted: show() a pose - where the camera is and how it moves, what it looks at
     and how that moves - or ask() a single request (a camera mode, the overlay). The thread turns poses into
-    /camera_transform requests on CAMERA_CONNECTIONS connections in turn, two for every frame of the game (it
-    takes one to two of its frames to answer a request, so one connection alone reaches every second frame only).
-    The moments the game's answers come are the moments its frames begin: requests go out CAMERA_SEND_AT of a
-    frame after that and again half a frame later (see pump), both worked out for the middle of the frame that
-    begins next, the one they will be used in - so the camera moves evenly from frame to frame. A camera that
-    stands still is sent all the same: the answers are what keeps the sender in step with the game. A correction
-    between two poses is taken up over CAMERA_EASE seconds instead of at once."""
+    /camera_transform requests on CAMERA_CONNECTIONS connections in turn, about two for every frame of the game
+    (it takes one to two of its frames to answer a request, so one connection alone reaches every second frame
+    only). The moments the game's answers come are the moments its frames begin; each request is worked out for
+    the middle of the frame it will be used in, so the camera moves evenly from frame to frame whatever the timing
+    of the requests. A correction between two poses is taken up over CAMERA_EASE seconds instead of at once."""
 
     def __init__(self, slot):
         self.slot = slot
@@ -316,8 +340,6 @@ class CameraLink:
         self.answerAt = None    # when the game last answered = when one of its frames began
         self.sendAt = 0.0       # when the next request is due
         self.sends = 0
-        self.unseen = 0         # answers found some time after they came (so not telling when a frame began)
-        self.busy = 0           # times a request was due while every connection was waiting for its answer
         # the camera as last worked out
         self.cut = None         # camera id of the pose it shows: a new id is a cut, not a move
         self.at = None          # position
@@ -371,7 +393,9 @@ class CameraLink:
         if self.mode != "api":
             self.asked = ("/camera_mode", {"mode": "api"})
             return self.asked
-        payload = self.work_out(pose, now)  # (the same again when it is for the same frame of the game: sent all the same)
+        payload = self.work_out(pose, now)
+        if payload == self.sent and now - self.sentAt < ROOM_REPOST:
+            return None  # unchanged (the same frame of the game, or a camera that stands still): not sent again yet
         self.sent, self.sentAt = payload, now
         return ("/camera_transform", payload)
 
@@ -401,9 +425,22 @@ class CameraLink:
             self.at = tuple(self.at[i] + vel[i] * dt + (wantAt[i] - self.at[i] - vel[i] * dt) * a for i in range(3))
             want = way_towards(self.at, wantLook)
             if want is not None:
-                self.way = turned(self.way, want, 1.0 - math.exp(-dt / CAMERA_TURN), math.radians(CAMERA_MAX_TURN) * dt)
+                share = 1.0 - math.exp(-dt / CAMERA_TURN)
+                if CAMERA_DEAD > 0.0:
+                    # A calm operator: while what it looks at stays within CAMERA_DEAD of the middle of its picture
+                    # it does not turn at all (a player stepping from side to side is not followed), and beyond
+                    # that only as far as brings it back to that edge.
+                    c = max(-1.0, min(1.0, sum(self.way[i] * want[i] for i in range(3))))
+                    off = math.degrees(math.acos(c))
+                    share = share * max(0.0, off - CAMERA_DEAD) / off if off > 1e-6 else 0.0
+                self.way = turned(self.way, want, share, math.radians(CAMERA_MAX_TURN) * dt)
             self.fovy += (fovy - self.fovy) * (1.0 - math.exp(-dt / CAMERA_ZOOM_TAU))
-        self.forFrame = when
+        # The clock of the game's frames is an estimate, and sets itself again when the game's frame rate changes:
+        # a request may then be for a moment before the last one's. The camera does not go back for it - the time
+        # between would be counted twice (seen in two replays of 2026-11-12 recorded partly at 10 frames a second:
+        # one update each that turned at 96 and 126 degrees a second by this clock).
+        if when > self.forFrame or when < self.forFrame - 1.0:
+            self.forFrame = when
         self.left = level_left(self.way, self.left)
         point = (self.at[0] + self.way[0], self.at[1] + self.way[1], self.at[2] + self.way[2])
         qx, qy, qz, qw = look_quat(self.at, point, self.left)
@@ -411,9 +448,8 @@ class CameraLink:
                 "qx": round(qx, 5), "qy": round(qy, 5), "qz": round(qz, 5), "qw": round(qw, 5),
                 "fovy": round(self.fovy, 3)}
 
-    def answered(self, what, ok, at, why="", came=True):
-        """The game's answer to a request has come (or has not: ok False). `came`: it came at the moment `at`,
-        which is then the moment one of the game's frames began (False: it was found some time after it came)."""
+    def answered(self, what, ok, at, why=""):
+        """The game's answer to a request has come (or has not: ok False)."""
         path, payload = what
         if what is self.asked:
             self.asked = None
@@ -425,13 +461,12 @@ class CameraLink:
                 self.at = None  # whatever the camera did meanwhile: the next pose starts where it says
             elif path == "/ui_visibility":
                 self.slot.uiHidden = not payload.get("enabled")
-            if came and (self.answerAt is None or at - self.answerAt > 0.004):  # (answers of one frame come together)
-                if self.answerAt is not None and at - self.answerAt < 0.1:  # (longer: nothing was on its way)
+            if self.answerAt is None or at - self.answerAt > 0.004:  # (answers of one frame come together)
+                if self.answerAt is not None and at - self.answerAt < 0.5:
                     self.gaps.append(at - self.answerAt)
                     del self.gaps[:-31]
-                    self.frame = max(1.0 / 240, sorted(self.gaps)[len(self.gaps) // 2])
+                    self.frame = min(0.1, max(1.0 / 240, sorted(self.gaps)[len(self.gaps) // 2]))
                 self.answerAt = at
-                self.sendAt = at + CAMERA_SEND_AT * self.frame  # the next request: part-way through this frame
             return
         if path == "/camera_transform":
             self.sent = None
@@ -471,56 +506,26 @@ class CameraLink:
                 if c[0] is not None:
                     c[0].close()
 
-    def wait(self, socks, until):
-        """Waits until the moment `until`, or until an answer has come on one of `socks` -> (the sockets that have
-        one, whether it came while it was waited for: just now).
-
-        For want of one way of waiting that is good at both: select() comes back the moment an answer is there, but
-        its timeout is only good to a tick of Windows' clock (measured on this PC 2026-11-12: asked to wait 1 ms it
-        waited 15.5 ms, asked for 15.7 ms it waited 30); sleep() is good to a fraction of a millisecond but sees no
-        answer. So: select() when the game's next frame begins before `until` and an answer may come (if none does,
-        the timeout runs up to a tick over and the request it was for goes out later in its frame, which does no
-        harm); sleep() otherwise - in short steps with a look between them, for if the frame time is not what it
-        is taken for, answers do come meanwhile, and they are what it is learnt from."""
-        now = time.time()
-        if self.answerAt is None or until - self.answerAt >= 0.8 * self.frame:
-            ready = select.select(socks, [], [], max(0.0, until - now))[0]
-            return ready, bool(ready)
-        while True:
-            left = until - time.time()
-            if left <= 0:
-                return select.select(socks, [], [], 0)[0], False  # (what is there now came at a moment not known)
-            time.sleep(min(0.003, left))
-            ready = select.select(socks, [], [], 0)[0]
-            if ready:
-                return ready, True
-
     def pump(self, conns):
-        """Take in the answers that have come, then send the next request when it is due.
-
-        Due: CAMERA_SEND_AT of a frame after the game's last answers came (answered sets that), and every half
-        frame from there: the second request of a frame, and - as long as no answer says when a frame began - the
-        requests of the frames after it."""
+        """Take in the answers that have come, then send the next request when it is due."""
         now = time.time()
         waiting = [c for c in conns if c[1] is not None]
         idle = self.pose is None and not self.requests
-        until = now + 0.05 if idle else min(now + 0.05, self.sendAt)
+        pause = 0.05 if idle else max(0.0, min(0.05, self.sendAt - now))
         if waiting:
             socks = [c[0].sock for c in waiting if c[0].sock is not None]
-            came = False  # an answer came while it was waited for: one of the game's frames has just begun
             try:
-                ready, came = self.wait(socks, until) if socks else ([], False)
+                ready = select.select(socks, [], [], pause)[0] if socks else []
             except (OSError, ValueError):
                 ready = socks  # one of them was closed: reading says which
             at = time.time()
-            self.unseen += bool(ready) and not came
             for c in waiting:
                 if c[0].sock is None or c[0].sock in ready:
                     what, c[1] = c[1], None
                     try:
                         reply = c[0].getresponse()
                         reply.read()
-                        self.answered(what, reply.status == 200, at, f"HTTP {reply.status}", came)
+                        self.answered(what, reply.status == 200, at, f"HTTP {reply.status}")
                     except (OSError, http.client.HTTPException) as e:
                         c[0].close()
                         self.answered(what, False, at, repr(e))
@@ -528,8 +533,8 @@ class CameraLink:
                     what, c[1] = c[1], None
                     c[0].close()
                     self.answered(what, False, at, "no answer")
-        elif until > now:
-            time.sleep(until - now)
+        elif pause > 0:
+            time.sleep(pause)
         now = time.time()
         if now < self.sendAt:
             return
@@ -538,10 +543,10 @@ class CameraLink:
             return
         free = next((c for c in conns if c[1] is None), None)
         if free is None:
-            self.busy += 1
-            self.sendAt = now + 0.25 * self.frame  # every connection is waiting for its answer
+            self.sendAt = now + 0.002  # every connection is waiting for its answer
             return
-        self.sendAt = (self.sendAt if now - self.sendAt < 0.25 * self.frame else now) + 0.5 * self.frame
+        gap = max(0.008, self.frame / 2)
+        self.sendAt = self.sendAt + gap if now - self.sendAt < gap else now + gap
         what = self.next(now)
         if what is None:
             return
@@ -590,14 +595,46 @@ def camera_setting(now):
             globals()[name] = settings[key]
 
 
-def follow_view(slot, link, count, now):
+_cameraChecking = [False]  # a look at the settings file is under way on its own thread (camera_setting_soon)
+
+
+def camera_setting_soon(now):
+    """camera_setting() for the capture loop: on a thread of its own. The settings file is beside the recorder, on
+    a network share, and asking the share about a file takes seconds at times (see log()): the look every 5 s froze
+    the recording, and with it the camera, about three times a minute in the busy matches of 2026-11-13."""
+    if now - _cameraSetting[0] < 5.0 or _cameraChecking[0]:
+        return
+    _cameraChecking[0] = True
+
+    def look():
+        try:
+            camera_setting(now)
+        finally:
+            _cameraChecking[0] = False
+    threading.Thread(target=look, name="camera-setting", daemon=True).start()
+
+
+def follow_view(slot, link, count, now, frame=None):
     """Give the camera to the game's own follow view (a third-person view of a player that the game moves itself),
     and move it on to the next player every FOLLOW_SWITCH seconds. Which player a number is cannot be chosen (it
-    is neither the place in /session nor the playerid), so this is only for when any player will do."""
+    is neither the place in /session nor the playerid), so this is only for when any player will do.
+    A number may be a player that is not there (see heads_there): when the game's camera (`frame`: where /session
+    says it is) is FOLLOW_ASTRAY from every player there is, the view is with nobody and goes on to the next number
+    after FOLLOW_SETTLE seconds - at most once round all the numbers, then it waits for FOLLOW_SWITCH again."""
     link.release()
-    if (link.mode != "follow" and not link.asking("/camera_mode")) or now - slot.followAt >= FOLLOW_SWITCH:
+    astray = False
+    if frame is not None and link.mode == "follow" and not link.asking("/camera_mode"):
+        cam = (frame.get("player") or {}).get("vr_position")
+        heads = heads_there(frame)[0]
+        if isinstance(cam, list) and len(cam) == 3 and heads:
+            if min(sum((cam[i] - h[i]) ** 2 for i in range(3)) for h in heads) <= FOLLOW_ASTRAY ** 2:
+                slot.followAstray = 0
+            else:
+                astray = now - slot.followAt >= FOLLOW_SETTLE and slot.followAstray < max(1, count)
+    if (link.mode != "follow" and not link.asking("/camera_mode")) or now - slot.followAt >= FOLLOW_SWITCH or astray:
         if link.mode != "follow":
             slot.followSince = now
+        slot.followAstray = slot.followAstray + 1 if astray else 0
         slot.followNum, slot.followAt = (slot.followNum + 1) % max(1, count), now
         link.ask("/camera_mode", {"mode": "follow", "num": slot.followNum})
 
@@ -633,7 +670,7 @@ def room_camera_tick(slot, t, body, now):
             slot.uiAskAt = now
             link.ask("/ui_visibility", {"enabled": True})
         slot.roomSince = slot.roomGone = None
-        follow_view(slot, link, count, now)
+        follow_view(slot, link, count, now, frame)
         return
 
     # Is the game's camera where it was put? (/session carries where it is.) Says so once in the log, and hands
@@ -675,7 +712,7 @@ def room_camera_tick(slot, t, body, now):
         slot.roomSince = slot.roomGone = None
         slot.roomLeftAt = now
         slot.followAt = 0.0
-        follow_view(slot, link, count, now)
+        follow_view(slot, link, count, now, frame)
 
     if place == "room":
         if slot.roomSince is None:
@@ -704,10 +741,26 @@ def room_camera_tick(slot, t, body, now):
         if now - slot.waitSince >= WAIT_AFTER:
             if slot.director:
                 slot.director.lost()
+            # A camera of the recorder's own in the war room, standing still and holding its players - where the
+            # director knows the room and a place in it; else the game's follow view of one player.
+            pose = None
+            if CAMERA_WAR_OWN:
+                if slot.director is None:
+                    slot.director = camera_director.Director(slot.log)
+                    slot.log("Camera director on: trailing the player worth watching")
+                try:
+                    pose = slot.director.war_room(frame, now)
+                except Exception:
+                    slot.director = False  # (the follow view from here on, in the war rooms and in play)
+                    log_error(f"{slot.tag} camera director in the war rooms - switched off for this game")
             if now - slot.warLogAt > 60:
                 slot.warLogAt = now
-                slot.log("Everybody is in the war rooms - camera with the players there (the game's follow view)")
-            follow_view(slot, link, count, now)
+                slot.log("Everybody is in the war rooms - camera with the players there (" +
+                         ("the recorder's own, standing still)" if pose is not None else "the game's follow view)"))
+            if pose is not None:
+                link.show(pose)
+            else:
+                follow_view(slot, link, count, now, frame)
         return
     if slot.waitSince is not None:
         # Out of the war rooms: the follow view stays on its player while the round begins. (7C2E5788, 2026-11-12:
@@ -723,6 +776,7 @@ def room_camera_tick(slot, t, body, now):
             slot.log("Camera director on: trailing the player worth watching")
         try:
             slot.director.fixed = CAMERA_FIXED
+            slot.director.behind = CAMERA_BEHIND
             slot.director.tick(frame, now)
         except Exception:
             slot.director = False  # from here on the follow view below keeps the picture moving
@@ -732,7 +786,7 @@ def room_camera_tick(slot, t, body, now):
         if slot.director.pose is not None:
             slot.noPoseSince = None
             if slot.followPlay and now - slot.followSince < FOLLOW_MIN:
-                follow_view(slot, link, count, now)  # the follow view it fell back on has only just come on
+                follow_view(slot, link, count, now, frame)  # the follow view it fell back on has only just come on
             else:
                 slot.followPlay = False
                 link.show(slot.director.pose)
@@ -746,9 +800,9 @@ def room_camera_tick(slot, t, body, now):
             elif link.mode != "api" or link.pose is None or now - slot.noPoseSince >= FOLLOW_AFTER:
                 if link.mode == "api" and link.pose is not None:
                     slot.followPlay = True  # fallen back on in the middle of play (not come from the war rooms)
-                follow_view(slot, link, count, now)
+                follow_view(slot, link, count, now, frame)
     elif slot.camTaken:
-        follow_view(slot, link, count, now)
+        follow_view(slot, link, count, now, frame)
 
 
 # =============================================================================
@@ -777,7 +831,7 @@ class Game:
         self.director = None
         self.roomSince = self.roomGone = self.waitSince = self.noPoseSince = None
         self.roomLeftAt = self.warLogAt = self.followAt = self.uiAskAt = self.followSince = 0.0
-        self.followNum = -1
+        self.followNum, self.followAstray = -1, 0
         self.followPlay = False
         self.matchPlayers = 0
 
@@ -804,7 +858,8 @@ def run_live(port):
     said = 0.0
     log(f"Spectator camera for the game on port {port} - Ctrl+C to stop. Camera: {CAMERA}"
         + ("" if CAMERA == "game" else f" (celebration room {'on' if CAMERA_ROOM else 'off'}"
-           + (f", fixed cameras {'on' if CAMERA_FIXED else 'off'}, war rooms {'on' if CAMERA_WAR_ROOMS else 'off'})"
+           + (f", behind the player {'on' if CAMERA_BEHIND else 'off'}, fixed cameras {'on' if CAMERA_FIXED else 'off'}, "
+              f"war rooms {'off' if not CAMERA_WAR_ROOMS else 'its own camera' if CAMERA_WAR_OWN else 'the follow view'})"
               if CAMERA == "director" else ")")))
     try:
         while not stopEvent.is_set():
@@ -888,7 +943,7 @@ def run_replay(path):
     with zipfile.ZipFile(path) as z:
         lines = z.read([n for n in z.namelist() if n.endswith(".echoreplay")][0]).split(b"\n")
     director = camera_director.Director()
-    director.fixed = CAMERA_FIXED
+    director.fixed, director.behind = CAMERA_FIXED, CAMERA_BEHIND
     names, t0, shown, since, playing = {}, None, None, None, False
     for line in lines:
         if b"\t" not in line:
@@ -922,19 +977,24 @@ def run_replay(path):
                 what = f"fixed camera {view[1]} at {tuple(round(x, 1) for x in director.statics[view[1]][:3])}"
             print(f"  {now - t0:7.1f}s  {what}")
     c = director.counts
-    print(f"{c['subjects']} trail views ({c['turned']} had by turning, without a cut), {c['static']} fixed-camera views "
-          f"({c['crowd']} for a crowd), {c['cameras']} cuts")
+    print(f"{c['subjects']} views of a player ({c['turned']} had by turning, without a cut), {c['static']} fixed-camera views "
+          f"({c['crowd']} for a crowd), {c['cameras']} cuts" + (f"; behind its player {100 * c['behind'] / c['on a player']:.0f}% of "
+                                                                  f"the time on a player" if c.get("on a player") else ""))
 
 
 def main():
-    global CAMERA, CAMERA_ROOM, CAMERA_FIXED, CAMERA_WAR_ROOMS
+    global CAMERA, CAMERA_ROOM, CAMERA_FIXED, CAMERA_WAR_ROOMS, CAMERA_WAR_OWN, CAMERA_BEHIND
     parser = argparse.ArgumentParser(description="Directs the camera of an Echo VR spectator game in Echo Combat matches.")
     parser.add_argument("--port", type=int, default=6721, help="the game's API port (-httpport; default 6721)")
     parser.add_argument("--camera", choices=("director", "room", "game"), default=None,
                         help="director: all of it (default). room: only the celebration room shots. game: nothing")
     parser.add_argument("--no-room", action="store_true", help="no celebration room shots")
+    parser.add_argument("--no-behind", action="store_true",
+                        help="keep the camera on the player's own path instead of behind the player")
     parser.add_argument("--no-fixed", action="store_true", help="never use the game's fixed cameras")
     parser.add_argument("--no-war-rooms", action="store_true", help="stay in the map while everybody is in the war rooms")
+    parser.add_argument("--no-war-own", action="store_true",
+                        help="in the war rooms the game's follow view of one player, not a steady camera of its own")
     parser.add_argument("--replay", metavar="FILE", help="no game: run over a saved .echoreplay and list the views")
     args = parser.parse_args()
     try:  # the settings file, if there is one (the same keys as the recorder's)
@@ -953,6 +1013,7 @@ def main():
         CAMERA = args.camera
     CAMERA_ROOM, CAMERA_FIXED = CAMERA_ROOM and not args.no_room, CAMERA_FIXED and not args.no_fixed
     CAMERA_WAR_ROOMS = CAMERA_WAR_ROOMS and not args.no_war_rooms
+    CAMERA_WAR_OWN, CAMERA_BEHIND = CAMERA_WAR_OWN and not args.no_war_own, CAMERA_BEHIND and not args.no_behind
     if args.replay:
         run_replay(args.replay)
     else:

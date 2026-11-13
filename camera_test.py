@@ -79,6 +79,7 @@ class FakeSlot:
         self.roomSince = self.roomGone = self.waitSince = self.noPoseSince = None
         self.roomLeftAt = self.warLogAt = self.followAt = self.uiAskAt = self.followSince = 0.0
         self.followNum = -1
+        self.followAstray = 0
         self.uiHidden = self.followPlay = False
         self.matchPlayers = 0
 
@@ -127,9 +128,17 @@ def step(slot, now, where=None):
             break
 
 
-def player(name, uid, pos, look=(0.0, 0.0, 1.0), vel=(0.0, 0.0, 0.0), deaths=0, kills=0, damage=0.0):
+def player(name, uid, pos, look=(0.0, 0.0, 1.0), vel=(0.0, 0.0, 0.0), deaths=0, kills=0, damage=0.0, loaded=True):
+    """A player of a made-up frame. Its hands are where a player's are, beside and below the head - not loaded:
+    as the game lists a player that has not loaded in yet, everything at exactly 0, 0, 0. (Only such a player is at
+    exactly 0, 0, 0 in the game: a made-up one that is put there is moved a hair off it.)"""
+    if not loaded:
+        pos, look, vel = (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (0.0, 0.0, 0.0)
+    elif not any(pos):
+        pos = (0.0, 1e-4, 0.0)
     part = {"position": list(pos), "forward": list(look), "left": [1.0, 0.0, 0.0], "up": [0.0, 1.0, 0.0]}
-    hand = {"pos": list(pos), "forward": list(look), "left": [1.0, 0.0, 0.0], "up": [0.0, 1.0, 0.0]}
+    at = list(pos) if not loaded else [pos[0] + 0.25, pos[1] - 0.35, pos[2] + 0.3]
+    hand = {"pos": at, "forward": list(look), "left": [1.0, 0.0, 0.0], "up": [0.0, 1.0, 0.0]}
     return {"name": name, "userid": uid, "playerid": uid, "head": part, "body": part, "lhand": hand, "rhand": hand,
             "velocity": list(vel), "Arm": "Right", "stats": {"deaths": deaths, "kills": kills, "damage": damage}}
 
@@ -301,6 +310,317 @@ check(f"a player that comes back to where it started does not end up inside the 
       near and min(near) >= D.LEASH_NEAR * 0.7, str(min(near)) if near else "no samples")
 
 
+# ---- behind its player: the camera in space players have been in (map_free) ------------------------------------
+# (The owner's marks on a live match, 2026-11-13: "it shouldn't be facing the player, it should be behind them",
+# "this appears to be out of bounds". The made-up maps above have no free space: there the camera is on the trail.)
+
+F = D.map_free
+check("map_free loaded: free space for all four maps, every cube a camera may stand in is one a line may pass",
+      F is not None and all(F.grid(m) is not None and len(F.grid(m)[2]) * 8 >= F.grid(m)[1][0] * F.grid(m)[1][1] * F.grid(m)[1][2]
+                            and len(F.grid(m)[2]) == len(F.grid(m)[3])
+                            and int.from_bytes(F.grid(m)[3], "little") & ~int.from_bytes(F.grid(m)[2], "little") == 0
+                            and F.GRIDS[m]["sure_cubes"] > 100000 for m in MAPS.values()),
+      str({m: F.GRIDS[m]["sure_cubes"] for m in MAPS.values()}) if F is not None else "no map_free")
+check("the capture point of Dyson and Combustion is free space, a place 300 m out is not",
+      all(D.FreeSpace.of(m).known(G.CAPTURE_POINTS[m]) for m in G.CAPTURE_POINTS)
+      and not D.FreeSpace.of("mpl_combat_dyson").known((300.0, 0.0, 0.0)) and D.FreeSpace.of("mpl_made_up") is None)
+g = (0.0, 0.0, 1.0)
+for k in range(200):
+    g = D.turned(g, (0.0, 0.0, -1.0), 1.0 - math.exp(-(1 / 30) / D.FACE_TAU))
+check("the way a player faces follows a head that has turned right round (a mix of the two ways would stay where it was)",
+      angle(g, (0.0, 0.0, -1.0)) < 1.0 and abs(D._len(g) - 1) < 1e-9
+      and angle(D.turned((1.0, 0.0, 0.0), (0.0, 0.0, 1.0), 0.5), D._unit((1.0, 0.0, 1.0))) < 0.01, str(g))
+
+
+def made_free(name, lo=(-80.0, -20.0, -80.0), hi=(80.0, 20.0, 80.0), holes=(), only=None):
+    """A made-up map of free space: every cube from lo to hi, except those in a hole ((x0, y0, z0), (x1, y1, z1)) -
+    or, with `only`, just the cubes in those boxes."""
+    cell = F.VOXEL
+    low = tuple(int(v // cell) for v in lo)
+    shape = tuple(int(hi[i] // cell) - low[i] for i in range(3))
+    size = (shape[0] * shape[1] * shape[2] + 7) // 8
+    bits = bytearray(size) if only else bytearray(b"\xff" * size)
+    for box in (only or holes):
+        a = [max(0, int(box[0][i] // cell) - low[i]) for i in range(3)]
+        b = [min(shape[i], int(box[1][i] // cell) - low[i]) for i in range(3)]
+        for x in range(a[0], b[0]):
+            for y in range(a[1], b[1]):
+                for z in range(a[2], b[2]):
+                    i = (x * shape[1] + y) * shape[2] + z
+                    if only:
+                        bits[i >> 3] |= 1 << (i & 7)
+                    else:
+                        bits[i >> 3] &= ~(1 << (i & 7)) & 0xFF
+    F._cache[name] = (low, shape, bytes(bits), bytes(bits))
+    return D.FreeSpace.of(name)
+
+
+def chase(mapname, seconds, at, look, behind=True):
+    """One player (uid 1) at at(t) facing look(t), another far off: (the director, a row for every frame in which
+    the view is of player 1 - time, camera, player, the way it faces, which camera)."""
+    d = D.Director()
+    d.behind = behind
+    rows = []
+    for k in range(int(seconds * 30)):
+        t = k / 30
+        p = at(t)
+        vel = tuple((at(t + 1 / 30)[i] - p[i]) * 30 for i in range(3))
+        fr = frame_of([player("b1", 1, p, look=look(t), vel=vel)], [player("o1", 3, (30.0, 0.0, 30.0), look=(0.0, 0.0, -1.0))],
+                      mapname=mapname)
+        d.tick(fr, 1000.0 + t)
+        if d.pose is not None and d.view == ("trail", "1"):
+            rows.append((t, d.pose[0], p, look(t), d.camId))
+    return d, rows
+
+
+def share_behind(rows):
+    return sum(1 for r in rows if D._cos(r[3], D._sub(r[2], r[1])) > 0.5) / max(1, len(rows))
+
+
+AHEAD = (0.0, 0.0, 1.0)
+free = made_free("mpl_free_all")
+d, rows = chase("mpl_free_all", 20.0, lambda t: (0.0, 0.0, min(t, 12.0) * 4.0), lambda t: AHEAD)
+late = [r for r in rows if r[0] > 3.0]
+dists = [D._dist(r[1], r[2]) for r in late]
+check(f"free space all round: the camera is behind a player flying ahead ({100 * share_behind(late):.0f}% of the time, "
+      f"{min(dists):.1f}-{max(dists):.1f} m back) and never leaves the free space",
+      len(late) > 400 and share_behind(late) > 0.98 and D.CHASE_NEAR <= min(dists) and max(dists) <= D.CHASE_LEASH + 1.0
+      and all(free.known(r[1]) and free.clear(r[1], r[2]) for r in late) and d.counts["chase"] > 500 and d.counts["chase off"] == 0,
+      str((len(late), share_behind(late), min(dists), max(dists), d.counts["chase"], d.counts["chase off"])))
+steps = [D._dist(a[1], b[1]) * 30 for a, b in zip(late, late[1:]) if a[4] == b[4]]
+still = [D._dist(a[1], b[1]) * 30 for a, b in zip(late, late[1:]) if a[0] > 15.0]
+check(f"... it flies no faster than its player needs (fastest {max(steps):.1f} m/s for a player at 4 m/s), without a cut, and "
+      f"stands once the player has stopped", max(steps) < 6.0 and len({r[4] for r in late}) == 1 and still and max(still) < 0.05,
+      str((max(steps), len({r[4] for r in late}), max(still) if still else None)))
+check("... and the log's own count says so (behind its player on nearly every tick on a player)",
+      d.counts["on a player"] >= len(rows) and d.counts["behind"] > 0.95 * d.counts["on a player"],
+      str((d.counts["on a player"], d.counts["behind"], len(rows))))
+d, rows = chase("mpl_free_all", 20.0, lambda t: (0.0, 0.0, min(t, 6.0) * 4.0), lambda t: AHEAD if t < 8.0 else (0.0, 0.0, -1.0))
+late = [r for r in rows if r[0] > 11.0]
+check(f"a player that turns right round has the camera behind it again within 3 s (from then on {100 * share_behind(late):.0f}% of the time)",
+      len(late) > 200 and share_behind(late) > 0.98, str((len(late), share_behind(late))))
+d, rows = chase("mpl_free_all", 24.0, lambda t: (0.0, 0.0, t * 1.5),
+                lambda t: (math.sin(math.radians(35) * math.sin(t * 4.2)), 0.0, math.cos(math.radians(35) * math.sin(t * 4.2))))
+late = [r for r in rows if r[0] > 3.0]
+side = [abs(r[1][0]) for r in late]
+check(f"a head looking about (35 degrees either way) does not swing the camera about: it keeps within {max(side):.2f} m of "
+      f"straight behind, without a cut", late and max(side) < 1.0 and len({r[4] for r in late}) == 1, str(max(side)) if side else "no view")
+# a player with its back to space nobody has been in: no place behind it - beside it then, never in that space
+free = made_free("mpl_free_wall", holes=[((-80.0, -20.0, -80.0), (80.0, 20.0, 10.0))])
+d, rows = chase("mpl_free_wall", 16.0, lambda t: (min(t, 4.0) * 3.0 - 12.0, 0.0, 11.0), lambda t: AHEAD)
+late = [r for r in rows if r[0] > 3.0]
+front = sum(1 for r in late if D._cos(r[3], D._sub(r[2], r[1])) < -0.3)
+check(f"a player with unknown space 1 m behind it: the camera is never in that space and never in front of the player "
+      f"({len(late)} frames, in front in {front})",
+      len(late) > 300 and all(free.known(r[1]) for r in late) and front == 0 and d.counts["chase"] > 300,
+      str((len(late), sum(1 for r in late if not free.known(r[1])), front, d.counts["chase"])))
+# a corridor 2 m wide with a corner: the camera stays in it
+free = made_free("mpl_free_corridor", only=[((-1.0, -1.0, -5.0), (1.0, 1.0, 31.0)), ((-1.0, -1.0, 29.0), (40.0, 1.0, 31.0))])
+d, rows = chase("mpl_free_corridor", 24.0,
+                lambda t: (0.0, 0.0, min(t * 4.0, 30.0)) if t < 9.0 else (min((t - 9.0) * 4.0, 30.0), 0.0, 30.0),
+                lambda t: AHEAD if t < 7.5 else (1.0, 0.0, 0.0))
+late = [r for r in rows if r[0] > 3.0]
+out = sum(1 for r in late if not free.known(r[1]))
+check(f"a corridor with a corner: the camera never leaves the corridor ({out} of {len(late)} frames outside it) and is behind "
+      f"its player {100 * share_behind(late):.0f}% of the time", len(late) > 500 and out == 0 and share_behind(late) > 0.8,
+      str((len(late), out, share_behind(late))))
+# no free space known, or the part switched off: the camera on the trail, exactly as without the map
+made_free("mpl_free_none", only=[((60.0, 0.0, 60.0), (61.0, 1.0, 61.0))])
+flown = (lambda t: (0.0, 0.0, min(t, 10.0) * 4.0), lambda t: AHEAD)
+d0, plain = chase("mpl_made_up", 14.0, *flown)
+d1, none = chase("mpl_free_none", 14.0, *flown)
+d2, off = chase("mpl_free_all", 14.0, *flown, behind=False)
+check("where no free space is known near the player the camera is on the player's trail, exactly as on a map without any",
+      len(plain) > 300 and [r[1] for r in none] == [r[1] for r in plain] and d1.counts["chase"] == 0,
+      str((len(plain), len(none), d1.counts["chase"])))
+check('"Stay behind the player" switched off: the camera on the trail, exactly as before there was a map of free space',
+      [r[1] for r in off] == [r[1] for r in plain] and d2.counts["chase"] == 0 and d2.counts["chase off"] == 0,
+      str((len(off), d2.counts["chase"])))
+A.CAMERA, keep_behind = "director", A.CAMERA_BEHIND
+for want in (False, True):
+    A.CAMERA_BEHIND = want
+    slot, t = FakeSlot(), T()
+    t.frames = 99999
+    for k in range(60):
+        fr = frame_of([player("b1", 1, (0.0, 0.0, k * 0.1))], [player("o1", 3, (5.0, 0.0, 0.0))])
+        A.room_camera_tick(slot, t, json.dumps(fr).encode(), 6000.0 + k / 30)
+        step(slot, 6000.0 + k / 30, "play")
+    check(f"the recorder's switch (settings key camera_behind = {str(want).lower()}) is the director's",
+          ("camera_behind", "CAMERA_BEHIND") in A.CAMERA_PARTS and slot.director not in (None, False) and slot.director.behind is want,
+          str(getattr(slot.director, "behind", None)))
+A.CAMERA_BEHIND = keep_behind
+
+# As much of the fight in the picture as can be ("group fights are good, ie more deaths/shooting in one frame is
+# good"): a player flying slowly ahead at an enemy 12 m in front of it, a second enemy 12 m off to its right aiming
+# at it too.
+
+
+def in_pic(pose, pos):
+    way = D._unit(D._sub(pose[2], pose[0]))
+    left, up = D.frame_of(way)
+    return D.in_picture(D._sub(pos, pose[0]), way, left, up, math.tan(pose[4] / 2))
+
+
+def fight(seconds, behind=True, side=12.0):
+    """(the director, per frame after 3 s: its pose, where the three players are)"""
+    d = D.Director()
+    d.behind = behind
+    rows = []
+    for k in range(int(seconds * 30)):
+        t = k / 30
+        b = (0.0, 0.0, t * 0.8)
+        o1, o2 = (0.5, 0.0, b[2] + 12.0), (side, 0.5, b[2] + 4.0)
+        fr = frame_of([player("b1", 1, b, look=D._unit(D._sub(o1, b)), vel=(0.0, 0.0, 0.8))],
+                      [player("o1", 3, o1, look=D._unit(D._sub(b, o1)), vel=(0.0, 0.0, 0.8)),
+                       player("o2", 4, o2, look=D._unit(D._sub(b, o2)), vel=(0.0, 0.0, 0.8))], mapname="mpl_free_all")
+        d.tick(fr, 1000.0 + t)
+        if d.pose is not None and t > 3.0:
+            rows.append((d.pose, (b, o1, o2)))
+    return d, rows
+
+
+keep_group = (D.GROUP_GAIN, D.GROUP_AIM, D.CHASE_SPOT)
+d, rows = fight(15.0)
+held = sum(all(in_pic(pose, p) for p in ps) for pose, ps in rows) / max(1, len(rows))
+D.GROUP_AIM = 0.0
+d0, rows0 = fight(15.0)
+held0 = sum(all(in_pic(pose, p) for p in ps) for pose, ps in rows0) / max(1, len(rows0))
+check(f"a fight of three: the camera aims towards the middle of the fighting and has all three in the picture {100 * held:.0f}% "
+      f"of the time (aiming only at what its player aims at: {100 * held0:.0f}%)", len(rows) > 300 and held > 0.95 and held0 < 0.2,
+      str((len(rows), held, held0)))
+D.GROUP_AIM = keep_group[1]
+subject = next(p for p in d.live if p.uid == d.subject)
+others = [p for p in d.live if p.uid != d.subject]
+behind_it = tuple(subject.pos[i] - 4.5 * d.face[subject.uid][i] for i in range(3))
+before_it = tuple(subject.pos[i] + 4.5 * d.face[subject.uid][i] for i in range(3))
+with_them, without = d.company(behind_it, subject), d.company(before_it, subject)
+D.GROUP_GAIN = keep_group[0] * 2
+check(f"a place from which the other fighters are in the picture is worth more ({with_them:.2f}) than one from which they are "
+      f"not ({without:.2f}), in step with GROUP_GAIN", len(others) == 2 and with_them > 0.3 and without == 0.0
+      and abs(d.company(behind_it, subject) - min(2 * with_them, D.GROUP_GAIN * D.GROUP_CAP)) < 1e-9, str((with_them, without)))
+D.GROUP_GAIN = keep_group[0]
+d1, off = fight(10.0, behind=False)
+D.GROUP_GAIN, D.GROUP_AIM, D.CHASE_SPOT = 0.0, 0.0, 0
+d2, plain = fight(10.0, behind=False)
+D.GROUP_GAIN, D.GROUP_AIM, D.CHASE_SPOT = keep_group
+check('"Stay behind the player" switched off switches all of that off with it: the same camera, frame for frame',
+      len(off) > 150 and [r[0][:5] for r in off] == [r[0][:5] for r in plain], str((len(off), len(plain))))
+
+# Round its player no faster than it can turn ("it wasn't aimed at the action, and camera paned straight into an
+# object": live, its player turned and the camera flew 7 m round it in a second - nobody was in the picture).
+# A player that stops and turns a quarter round: the camera goes round behind it, the line to its player swinging
+# no faster than CHASE_TURN.
+d, rows = chase("mpl_free_all", 20.0, lambda t: (0.0, 0.0, min(t, 6.0) * 4.0), lambda t: AHEAD if t < 8.0 else (1.0, 0.0, 0.0))
+swing = []
+for a, b in zip(rows, rows[1:]):
+    if a[4] == b[4] and a[0] > 7.0:
+        swing.append(angle(D._sub(a[2], a[1]), D._sub(b[2], b[1])) * 30)
+late = [r for r in rows if r[0] > 16.0]
+check(f"a player that stops and turns a quarter round: the camera goes round behind it ({100 * share_behind(late):.0f}% of the time from "
+      f"8 s after), the line to its player swinging {max(swing):.0f} deg/s at most (CHASE_TURN {D.CHASE_TURN:.0f})",
+      late and share_behind(late) > 0.95 and swing and max(swing) <= D.CHASE_TURN * 1.15, str((share_behind(late), max(swing) if swing else None)))
+d, rows = chase("mpl_free_all", 20.0, lambda t: (0.0, 0.0, min(t, 6.0) * 4.0), lambda t: AHEAD if t < 8.0 else (0.0, 0.0, -1.0))
+swing = [angle(D._sub(a[2], a[1]), D._sub(b[2], b[1])) * 30 for a, b in zip(rows, rows[1:]) if a[4] == b[4] and a[0] > 7.0]
+late = [r for r in rows if r[0] > 16.0]
+check(f"one that turns right round: the camera comes round behind it as its facing comes round ({100 * share_behind(late):.0f}% of the time from "
+      f"8 s after), the line to its player never swinging faster than that either ({max(swing):.0f} deg/s at most)",
+      late and share_behind(late) > 0.95 and max(swing) <= D.CHASE_TURN * 1.15, str((share_behind(late), max(swing))))
+# a place straight across its player (further round than CHASE_SWING) is no place to fly to
+keep_swing = D.CHASE_SWING
+d = D.Director()
+for k in range(30 * 8):
+    d.tick(frame_of([player("b1", 1, (0.0, 0.0, min(k / 30, 6.0) * 4.0), look=AHEAD, vel=(0.0, 0.0, 4.0 if k < 180 else 0.0))],
+                    [player("o1", 3, (30.0, 0.0, 30.0), look=(0.0, 0.0, -1.0))], mapname="mpl_free_all"), 1000.0 + k / 30)
+cuts_before, at = d.counts["cut: behind its player"], d.pose[0]
+d.face["1"] = (0.0, 0.0, -1.0)   # (its facing right round all at once: the place behind it is now straight across it)
+for k in range(30 * 4):
+    d.tick(frame_of([player("b1", 1, (0.0, 0.0, 24.0), look=(0.0, 0.0, -1.0))], [player("o1", 3, (30.0, 0.0, 30.0), look=(0.0, 0.0, -1.0))],
+                    mapname="mpl_free_all"), 1008.0 + k / 30)
+check(f"a place straight across its player (further round than CHASE_SWING {D.CHASE_SWING:.0f} degrees) is cut to, not flown to "
+      f"({d.counts['cut: behind its player'] - cuts_before} cut)",
+      d.view == ("trail", "1") and d.counts["cut: behind its player"] - cuts_before == 1 and D._dist(d.pose[0], at) > 5.0,
+      str((d.view, d.counts["cut: behind its player"] - cuts_before, D._dist(d.pose[0], at))))
+
+
+# ---- the war rooms: a camera of the recorder's own, standing still ----------------------------------------------
+# ("it randomly went to the side": the owner, of three strips in a row of the game's follow view in a war room.)
+
+def war_frame(t, blue_at, orange_at, mapname="mpl_free_all"):
+    blue = [player("b%d" % i, 10 + i, pos) for i, pos in enumerate(blue_at(t))]
+    orange = [player("o%d" % i, 20 + i, pos) for i, pos in enumerate(orange_at(t))]
+    return frame_of(blue, orange, mapname=mapname)
+
+
+def room_grid(mid, size=(30.0, 6.0, 30.0)):
+    """A made-up war room: every cube of a box round `mid`."""
+    cell = F.VOXEL
+    low = tuple(int((mid[i] - size[i] / 2) // cell) for i in range(3))
+    shape = tuple(int(size[i] // cell) for i in range(3))
+    bits = bytes(b"\xff" * ((shape[0] * shape[1] * shape[2] + 7) // 8))
+    return (low, shape, bits, bits)
+
+
+ROOM_A, ROOM_B = (-150.0, -9.0, 200.0), (200.0, -9.0, -200.0)
+F._cache[("rooms", "mpl_free_all")] = [room_grid(ROOM_A), room_grid(ROOM_B)]
+blue_at = lambda t: [(ROOM_A[0] + 2.0 * math.sin(t * 0.7), ROOM_A[1], ROOM_A[2] + 1.5 * math.cos(t * 0.5)),  # noqa: E731
+                     (ROOM_A[0] - 3.0, ROOM_A[1] + 0.3 * math.sin(t), ROOM_A[2] + 2.0),
+                     (ROOM_A[0] + 3.0, ROOM_A[1], ROOM_A[2] - 2.5 + 0.5 * math.sin(t * 1.3))]
+d = D.Director()
+poses = []
+for k in range(30 * 10):
+    t = k / 30
+    fr = war_frame(t, blue_at, lambda t: [])
+    poses.append((t, d.war_room(fr, 3000.0 + t), [p["head"]["position"] for p in fr["teams"][0]["players"]]))
+got = [p for p in poses if p[1] is not None]
+places = {p[1][0] for p in got}
+inside = sum(all(in_pic(p[1], pos) for pos in p[2]) for p in got) / max(1, len(got))
+turn = max((angle(D._sub(a[1][2], a[1][0]), D._sub(b[1][2], b[1][0])) * 30 for a, b in zip(got, got[1:])), default=0.0)
+check(f"three players moving about in a war room: the recorder's own camera has them all in the picture {100 * inside:.0f}% of the time "
+      f"from {len(places)} place, standing still (it turns {turn:.1f} deg/s at most)",
+      len(got) == len(poses) and len(places) == 1 and inside > 0.98 and turn < 10.0
+      and all(D._dist(p[1][0], pos) >= D.WAR_OFF * 0.6 for p in got for pos in p[2]), str((len(got), len(places), inside, turn)))
+check("... a place in the room that players have been in, and each new place is a new camera for the sender (a cut)",
+      all(d.rooms.room_of(p[1][0]) is not None and d.rooms.room_of(p[1][0]).open_at(p[1][0]) for p in got) and got[0][1][5] == ("war", 1))
+orange_at = lambda t: [(ROOM_B[0] + 1.0, ROOM_B[1], ROOM_B[2] + 2.0), (ROOM_B[0] - 2.0, ROOM_B[1], ROOM_B[2] - 1.0)]  # noqa: E731
+d = D.Director()
+rooms_shown = []
+for k in range(30 * 40):
+    t = k / 30
+    pose = d.war_room(war_frame(t, blue_at, orange_at), 3100.0 + t)
+    if pose is not None:
+        near_a = D._dist(pose[0], ROOM_A) < 40.0
+        if not rooms_shown or rooms_shown[-1][0] != near_a:
+            rooms_shown.append([near_a, t, t])
+        rooms_shown[-1][2] = t
+stays = [b[2] - b[1] for b in rooms_shown[:-1]]
+check(f"players in both war rooms: it shows one room, then the other, {D.WAR_HOLD:.0f} s each ({len(rooms_shown)} turns in 40 s: "
+      f"{[round(s) for s in stays]} s)", len(rooms_shown) >= 3 and rooms_shown[0][0] and all(abs(s - D.WAR_HOLD) < 1.0 for s in stays), str(rooms_shown))
+d = D.Director()
+check("a map whose war rooms are not known, or nobody in one: no camera of its own (the caller falls back on the follow view)",
+      d.war_room(war_frame(0.0, blue_at, orange_at, mapname="mpl_made_up"), 3200.0) is None
+      and d.war_room(war_frame(0.0, lambda t: [(0.0, 0.0, 5.0)], lambda t: []), 3201.0) is None)
+A.CAMERA, keep_own = "director", A.CAMERA_WAR_OWN
+for want in (True, False):
+    A.CAMERA_WAR_OWN = want
+    slot, t = FakeSlot(), T()
+    t.frames = 99999
+    for k in range(30 * 5):
+        fr = war_frame(k / 30, blue_at, orange_at)
+        A.room_camera_tick(slot, t, json.dumps(fr).encode(), 3300.0 + k / 30)
+        step(slot, 3300.0 + k / 30)
+    moves = [p for p in slot.posts if p[0] == "/camera_transform"]
+    follows = [p for p in slot.posts if p[0] == "/camera_mode" and p[1].get("mode") == "follow"]
+    if want:
+        check(f"everybody in the war rooms: the recorder sends its own camera there ({len(moves)} updates in 5 s - it stands still - all in "
+              f"a war room) and does not give the game's follow view the camera",
+              len(moves) >= 3 and not follows and all(min(math.dist((m[1]["px"], m[1]["py"], m[1]["pz"]), r) for r in (ROOM_A, ROOM_B)) < 25.0
+                                                      for m in moves), str((len(moves), len(follows))))
+    else:
+        check('... and with "Steady camera in the war rooms" switched off (settings key camera_war_own) it is the follow view, as before',
+              ("camera_war_own", "CAMERA_WAR_OWN") in A.CAMERA_PARTS and follows and not moves, str((len(moves), len(follows))))
+A.CAMERA_WAR_OWN = keep_own
+
+
 # ---- the celebration room: the shots stay on while the players fly about in it ---------------------------------
 
 A.CAMERA = "room"
@@ -370,6 +690,40 @@ A.CAMERA_WAR_ROOMS = True
 slot = run_frames(6.0, lambda k, i: ((-151.0, -10.0, 200.0 + i) if i < 2 else (200.0, -10.0, -199.0 + i)))
 check("... switched on: it is", any(p[0] == "/camera_mode" and p[1].get("mode") == "follow" for p in slot.posts))
 
+# A player that has not loaded in yet is listed at exactly 0, 0, 0 and is nowhere. (Live match A2A5A526, 2026-11-12:
+# one for 24 s before the match, the other player in its war room - the camera stayed out of the war room, and for
+# 4 s the game's follow view was given the player that was not there: a black picture.)
+fr = frame_of([player("b1", 1, (203.4, -10.2, -199.0))], [player("o1", 3, (0.0, 0.0, 0.0), loaded=False)])
+check("a player listed at 0, 0, 0 has not loaded in: with the others in a war room, everybody is in the war rooms",
+      A.players_place(fr) == ("wait", 2) and [p.inmap for p in D.players_of(fr)] == [False, False],
+      str((A.players_place(fr), [p.inmap for p in D.players_of(fr)])))
+fr["teams"][1]["players"][0]["rhand"]["pos"] = [0.3, -0.5, -0.1]  # (as in its last frames before it appears)
+check("... also in the frame or two in which its hands are already beside a head still at 0, 0, 0",
+      A.players_place(fr) == ("wait", 2) and [p.inmap for p in D.players_of(fr)] == [False, False], str(A.players_place(fr)))
+slot, t = FakeSlot(), T()
+t.frames = 99999
+for k in range(30 * 6):
+    now = 8000.0 + k / 30
+    fr = frame_of([player("b1", 1, (203.4, -10.2, -199.0))], [player("o1", 3, (0.0, 0.0, 0.0), loaded=False)])
+    # (the game's follow view: its number 0 is the player that is not there, its number 1 the one in the war room)
+    fr["player"]["vr_position"] = [1.9, 1.6, 0.0] if slot.followNum == 0 else [201.2, -10.1, -197.0]
+    A.room_camera_tick(slot, t, json.dumps(fr).encode(), now)
+    step(slot, now)
+follows = [(round(p[2] - 8000.0, 2), p[1].get("num")) for p in slot.posts if p[0] == "/camera_mode" and p[1].get("mode") == "follow"]
+check("the follow view given a player that is not there is given the next one after FOLLOW_SETTLE, and stays with that",
+      [n for _, n in follows] == [0, 1] and A.FOLLOW_SETTLE <= follows[1][0] - follows[0][0] <= A.FOLLOW_SETTLE + 0.3, str(follows))
+slot, t = FakeSlot(), T()
+t.frames = 99999
+for k in range(30 * 6):
+    now = 8100.0 + k / 30
+    fr = frame_of([player("b1", 1, (203.4, -10.2, -199.0))], [player("o1", 3, (0.0, 0.0, 0.0), loaded=False)])
+    fr["player"]["vr_position"] = [1.9, 1.6, 0.0]  # (whatever number it is given, the game shows nobody)
+    A.room_camera_tick(slot, t, json.dumps(fr).encode(), now)
+    step(slot, now)
+follows = [p[1].get("num") for p in slot.posts if p[0] == "/camera_mode" and p[1].get("mode") == "follow"]
+check(f"... and with nobody behind any number it tries each once more and then waits ({len(follows)} requests in 6 s)",
+      len(follows) == 3, str(follows))
+
 
 # ---- the camera setting is read again while recording: the camera can be taken from the director in mid-match ----
 
@@ -401,6 +755,37 @@ with open(A.SETTINGS_FILE, "w", encoding="utf-8") as fh:
 os.utime(A.SETTINGS_FILE, (9100.0, 9100.0))
 A.camera_setting(9010.0)
 check("... and changed back it gives the camera to the director again", A.CAMERA == "director")
+# The capture loop does not wait for that look at the file (it is on a network share that takes seconds to answer at
+# times, and waiting froze the recording and the camera): it is done on a thread of its own.
+with open(A.SETTINGS_FILE, "w", encoding="utf-8") as fh:
+    json.dump({"camera": "room"}, fh)
+os.utime(A.SETTINGS_FILE, (9200.0, 9200.0))
+slow_look, real_getmtime = [], os.path.getmtime
+
+
+def held_up(path):  # (a share that takes 0.3 s to say when the file was changed)
+    import time as _t
+    _t.sleep(0.3)
+    return real_getmtime(path)
+
+
+import time as _time  # noqa: E402
+
+os.path.getmtime = held_up
+began = _time.perf_counter()
+A.camera_setting_soon(9020.0)
+A.camera_setting_soon(9020.1)  # (while the first look is under way: no second one)
+took = _time.perf_counter() - began
+during = A.CAMERA
+for _ in range(100):
+    if A.CAMERA == "room" and not A._cameraChecking[0]:
+        break
+    _time.sleep(0.02)
+os.path.getmtime = real_getmtime
+check(f"the capture loop's look at the settings file does not hold it up (it came back in {1000 * took:.0f} ms from a file "
+      f"that took 300 ms to answer) and the change still arrives",
+      took < 0.1 and during == "director" and A.CAMERA == "room" and not A._cameraChecking[0], str((took, during, A.CAMERA)))
+A.CAMERA = "director"
 A.SETTINGS_FILE = keep_file
 try:
     os.remove(os.path.join(folder, "settings.json"))
@@ -413,7 +798,7 @@ except OSError:
 
 def sender_run(fps, seconds=6.0, speed=(3.0, 0.0, 0.0), late=0):
     """A game drawing `fps` frames a second, a capture giving a new pose about 30 times a second (unevenly, as
-    live: 30-65 ms apart) and the sender asking twice a frame, well inside it. Returns, for every frame of the
+    live: 30-65 ms apart) and the sender asking twice a frame. Returns, for every frame of the
     game, the camera it was given (x) - `late`: the game answers that many frames after it has taken the request.
     (When the sender asks is its thread's business, CameraLink.pump: live_test.py checks that against a stand-in
     for the game.)"""
@@ -433,7 +818,7 @@ def sender_run(fps, seconds=6.0, speed=(3.0, 0.0, 0.0), late=0):
     t = t0
     cam = None
     while t < t0 + seconds:
-        t = t0 + (k / 2 + A.CAMERA_SEND_AT) * F + random.uniform(0.0, 0.004)  # the sender: twice a frame, not exactly
+        t = t0 + k * F / 2 + random.uniform(0.0, 0.004)      # the sender: twice a frame, not exactly
         k += 1
         if t >= pose_at:                                      # the capture: a new pose, worked out from a frame
             age = random.uniform(0.0, 0.03)                   # that is a little old already
@@ -477,8 +862,8 @@ link.show(pose)
 a = link.next(100.001)
 b = link.next(100.012)
 c = link.next(100.001 + 1 / 32)
-check("two requests in the same frame of the game say the same (both are sent), the next frame's differs",
-      a is not None and b is not None and b[1] == a[1] and c is not None and c[1] != a[1], str((a, b, c)))
+check("two requests in the same frame of the game are one (the second is not sent), the next frame's differs",
+      a is not None and b is None and c is not None and c[1] != a[1], str((a, b, c)))
 check("the camera is worked out for the middle of the frame it will be used in (moving 3 m/s: 1.5 frames ahead of the pose)",
       abs(a[1]["px"] - 3.0 * 1.5 / 32) < 0.002, str(a[1]["px"]))
 # a pose far from where the camera is: put there at once, not flown there through whatever lies between
@@ -505,8 +890,26 @@ for k in range(1, 240):
     f = forward_of(got[1])
     rates.append(angle(f, prev) * 60)
     prev = f
-check(f"a camera asked to look behind itself turns there at {max(rates):.0f} deg/s at most, and gets there",
-      max(rates) <= A.CAMERA_MAX_TURN * 1.05 and angle(prev, D._unit((5.0, 0.0, -5.0))) < 2.0, str((max(rates), prev)))
+check(f"a camera asked to look behind itself turns there at {max(rates):.0f} deg/s at most, and gets there (to within "
+      f"the {A.CAMERA_DEAD:.0f} degrees it leaves be)",
+      max(rates) <= A.CAMERA_MAX_TURN * 1.05 and angle(prev, D._unit((5.0, 0.0, -5.0))) < A.CAMERA_DEAD + 2.0, str((max(rates), prev)))
+# a calm operator: what it looks at swaying about the middle of the picture does not turn the camera at all
+link = A.CameraLink(FakeSlot())
+link.mode = "api"
+link.frame = 1 / 60
+link.answerAt = 300.0
+link.show(((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 10.0), (0.0, 0.0, 0.0), 0.9, 1, 300.0))
+first = forward_of(link.next(300.001)[1])
+sway, most = 0.75 * A.CAMERA_DEAD, 0.0
+for k in range(1, 240):
+    link.answerAt = 300.0 + k / 60
+    x = 10.0 * math.tan(math.radians(sway)) * math.sin(k / 60 * 2 * math.pi * 0.8)
+    link.show(((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (x, 0.0, 10.0), (0.0, 0.0, 0.0), 0.9, 1, 300.0 + k / 60))
+    got = link.next(300.001 + k / 60)
+    if got is not None:
+        most = max(most, angle(forward_of(got[1]), first))
+check(f"what it looks at swaying {sway:.0f} degrees either side of the middle of the picture does not turn the camera "
+      f"(it turned {most:.2f} degrees)", most < 0.05, str(most))
 # a camera that failed CAMERA_MAX_FAILS times is left alone
 slot = FakeSlot()
 link = A.CameraLink(slot)
@@ -528,7 +931,9 @@ def replay_of(folder, fullest=False):
     for path in sorted(newest, key=os.path.getsize, reverse=True) if fullest else newest:
         with zipfile.ZipFile(path) as z:
             lines = z.read([n for n in z.namelist() if n.endswith(".echoreplay")][0]).split(b"\n")
-        if len(lines) > 6000:
+        # (a match its players left before the end has no room: dyson 2026-11-12 21-50-20)
+        if len(lines) > 6000 and any(b"\t" in ln and A.players_place(json.loads(ln.split(b"\t", 1)[1]))[0] == "room"
+                                     for ln in lines[-3000::15]):
             break
     return path, lines
 
@@ -627,13 +1032,28 @@ def whole_replays():
                 modes = [p for p in before if p[0] == "/camera_mode"]
                 check(tag + f": director ran the match ({len(moves)} camera updates, no errors)",
                       len(moves) > 1000 and slot.director not in (None, False) and not errors, str(errors[:1]))
-                # where the camera stood: only where a player's head had been, or on one of the game's own fixed cameras
+                # where the camera stood: only where a player's head had been - in this match, or (behind its player, in
+                # the war rooms) in the saved replays the map of free space is made of - or on one of the game's own
+                # fixed cameras
                 fixed = [c[:3] for c in G.STATIC_CAMERAS[mapname]]
+                space, rooms = D.FreeSpace.of(mapname), D.Rooms.of(mapname)
+
+                def in_room(at):
+                    r = rooms.room_of(at) if rooms is not None else None
+                    return r is not None and r.known(at)
+
                 bad = [p for p in moves if not (any(math.dist((p[1]["px"], p[1]["py"], p[1]["pz"]), c) < 0.3 for c in fixed)
+                                                or (space is not None and space.known((p[1]["px"], p[1]["py"], p[1]["pz"])))
+                                                or in_room((p[1]["px"], p[1]["py"], p[1]["pz"]))
                                                 or been(seen, p[1]["px"], p[1]["py"], p[1]["pz"]))]
-                check(tag + f": the camera only ever stood within 1.2 m of where a player had been, or on one of the game's "
-                      f"fixed cameras ({len(moves) - len(bad)} of {len(moves)})", len(bad) <= len(moves) * 0.0005,
+                check(tag + f": the camera only ever stood where a player has been (within 1.2 m of this match's players, or "
+                      f"in a cube of the map of free space), or on one of the game's fixed cameras ({len(moves) - len(bad)} of "
+                      f"{len(moves)})", len(bad) <= len(moves) * 0.0005,
                       str([(round(p[1]['px'], 1), round(p[1]['py'], 1), round(p[1]['pz'], 1)) for p in bad[:3]]))
+                c = slot.director.counts
+                check(tag + f": the camera was behind its player {100 * c['behind'] / max(1, c['on a player']):.0f}% of the time on a "
+                      f"player (on the player's own path alone it was 57%)", c["behind"] >= 0.7 * c["on a player"],
+                      str((c["behind"], c["on a player"], c["chase"], c["chase off"])))
                 onfixed = sum(1 for p in moves if any(math.dist((p[1]["px"], p[1]["py"], p[1]["pz"]), c) < 0.3 for c in fixed))
                 check(tag + f": every camera update carries a field of view ({100 * onfixed / max(1, len(moves)):.0f}% of them from a fixed camera)",
                       all(0.4 <= p[1]["fovy"] <= 1.15 for p in moves))
@@ -656,20 +1076,24 @@ def whole_replays():
                 check(tag + f": ... nor flies faster than {D.CATCH_UP + 8:.0f} m/s (fastest {glide:.1f}); it stands still in "
                       f"{100 * still / max(1, pairs):.0f}% of its updates", glide <= D.CATCH_UP + 8.0)
                 check(tag + ": only the camera modes 'api' and 'follow' are used", all(p[1].get("mode") in ("api", "follow") for p in modes))
-                # everybody in the war rooms -> the game's follow view, and no camera of ours left in the empty map
+                # everybody in the war rooms -> the camera with them: ours in a war room (or the game's follow view where
+                # it knows no place there), and no camera of ours left in the empty map
                 waits = [p for p in before if p[3] == "wait"]
                 if places.get("wait", 0) > 60:
                     spells, lastAt = [], None
                     for p in waits:
                         if lastAt is None or p[2] - lastAt > 1.0:
-                            spells.append([p[2], 0, False])
+                            spells.append([p[2], 0, 0])
                         lastAt = p[2]
                         if p[0] == "/camera_transform" and p[2] - spells[-1][0] > A.WAIT_AFTER + 0.5:
-                            spells[-1][1] += 1
-                    check(tag + f": while everybody is in the war rooms the camera is with them (the game's follow view asked "
-                          f"{sum(1 for p in waits if p[1].get('mode') == 'follow')} times; {sum(s[1] for s in spells)} camera "
-                          f"updates of ours later than {A.WAIT_AFTER + 0.5:.1f} s into a wait)",
-                          any(p[1].get("mode") == "follow" for p in waits) and not sum(s[1] for s in spells))
+                            at = (p[1]["px"], p[1]["py"], p[1]["pz"])
+                            spells[-1][1 if in_room(at) else 2] += 1
+                    ours = sum(s[1] for s in spells)
+                    follows = sum(1 for p in waits if p[1].get("mode") == "follow")
+                    check(tag + f": while everybody is in the war rooms the camera is with them ({ours} camera updates of ours "
+                          f"in a war room, the game's follow view asked {follows} times; {sum(s[2] for s in spells)} camera "
+                          f"updates of ours elsewhere later than {A.WAIT_AFTER + 0.5:.1f} s into a wait)",
+                          (ours or follows) and not sum(s[2] for s in spells))
                 # in play the follow view only after FOLLOW_AFTER without anything to show (no flicking to and fro)
                 flick = 0
                 for i, p in enumerate(posts[:room_at]):

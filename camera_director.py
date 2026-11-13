@@ -17,6 +17,24 @@ What can be shown:
     far round, through its own player, across a gap) it stays while it still shows the player and cuts to a new
     place only when it does not. The path is averaged over about a metre, so the small movements of a head are
     not in the camera's movement.
+    BEHIND ITS PLAYER (2026-11-13; the owner marked camera movement of a live match: "it shouldn't be facing the
+    player, it should be behind them", "this shouldn't be a top down view", "this appears to be out of bounds").
+    A player's own path is behind it only while it flies the way it faces: on it the camera was behind its player
+    57 % of the time, in front of it 25 %. So where the map of free space (map_free.py: the half-metre cubes
+    players' heads have been in, in the saved replays of the map - all 6,700-7,400 of each since the build of
+    2026-11-13 10:00, 600 before; a cube counts when it was visited in 8 of them for a line of sight to pass, in
+    20 for a camera to stand) knows a place behind the way the player faces -
+    3-6 m back, up to 60 degrees to either side, square to the side when the player has its back to a wall - the
+    camera stands there (chase_camera): it stays while that place is nearly as good as the best one, flies to a
+    better one in a straight line through cubes players have been in, and cuts only when there is no such line.
+    Both the place and the line to the player must be free by that map AND show no wall by the map models. Where
+    there is no such place the camera is on the path as before. (16 saved matches: behind its player 84 %.)
+    AS MUCH OF THE FIGHT IN THE PICTURE AS CAN BE ("group fights are good, ie more deaths/shooting in one frame is
+    good", the owner, the same morning): of the places behind its player the camera prefers those whose picture
+    holds more of the other players who are fighting (company, GROUP_GAIN); it aims part of the way from what its
+    player aims at to the middle of the fighting in front of it (aim_off, GROUP_AIM); and the views of the players
+    are weighed against each other by the picture from behind each, where the camera would be put (chase_spot),
+    not by the picture from its trail.
   * the view from one of the game's own fixed cameras (map_geometry.STATIC_CAMERAS: where the level's makers put
     them and which way they look, found in 80 old replays per map) - only when the camera looks that way by design
     and has a clear line to at least STATIC_SEEN players of both teams. It stands still, aimed at the middle of the
@@ -62,6 +80,10 @@ try:
     import map_geometry
 except ImportError:  # the recorder still runs (no wall guesses, no fixed cameras, objective from the frame only)
     map_geometry = None
+try:
+    import map_free
+except ImportError:  # the recorder still runs (the camera keeps to its player's own path)
+    map_free = None
 
 MAP_RADIUS = 150.0        # players further from the map's origin are not in it: the two war rooms where teams wait and
                           # the dead are kept are ~250 and ~280 m away, the celebration room 193 m (Dyson reaches 135 m)
@@ -88,20 +110,96 @@ SEATS = (5.0, 4.5, 5.5, 4.0, 6.0, 3.5, 3.0, 2.5)  # metres from its player a new
 SEATS_NEAR = min(SEATS)                           # which it looks most the way the player looks, near SEAT_BEST
 SEAT_BEST = 5.0           # the distance liked best (the player ~30 % of the picture's height) ...
 SEAT_COST = 0.15          # ... and what a metre off it costs against looking the way the player looks (cosine)
-SEAT_BEND = 1.2           # a place is not used when the player's path from it strays this far (metres) from the
+# ... behind its player (chase_camera)
+CHASE = True              # the camera stands behind its player in space known to be free (FreeSpace), where there is
+                          # such a place - else on the player's trail. (What a new Director starts with: its `behind`
+                          # is the caller's switch.)
+CHASE_WALLS = 1           # 1: ... and only where the map models show no wall on the line to its player either (the
+                          # free space is in half-metre cubes: a thin wall between two of them is not in it. Without
+                          # this the map models showed a wall on the line 12 % of the time, with it 5.7 %)
+CHASE_DISTS = (4.0, 5.0, 3.0, 6.0)  # metres behind its player a place may be
+CHASE_NEAR = 2.2          # ... a place nearer than this, or further than CHASE_FAR, is no place to stand
+CHASE_FAR = 8.5
+CHASE_BEST = 4.5          # the distance liked best, and what a metre off it costs against being behind (cosine)
+CHASE_DIST_COST = 0.08
+CHASE_MOVE_COST = 0.04    # what a metre to fly there costs: the place it is at wins a tie
+CHASE_SLACK = 0.3         # it stays where it is while that is no worse than the best place by this (45 degrees off
+                          # straight behind costs 0.29): it does not swing round for every turn of a head
+CHASE_KEEP = 0.12         # ... and the place it is flying to wins by this over its neighbours
+CHASE_LEASH = 6.0         # ... and it sets off after its player when that is further off than this, whatever else
+CHASE_PASS = 1.3          # it does not fly to a place past its own player nearer than this: that is a cut (2.0: a cut
+                          # every 5.6 s in place of 6.1)
+CHASE_EASE = 0.45         # seconds over which it comes to rest at a place
+CHASE_LEAD = 0.6          # the share of its player's speed towards that place the camera has from the start (without
+                          # it, it trails a fast player by speed x CHASE_EASE: its player was further than 7 m 4.5 %
+                          # of the time, with it 2.3 %)
+CHASE_FLY = 9.0           # metres it flies to a new place at most: further is a cut
+CHASE_SPEED = 9.0         # metres a second it flies to a new place (faster when its player is)
+CHASE_ACC = 16.0          # ... and may change its speed by in a second
+CHASE_TURN = 60.0         # degrees a second the line from the camera to its player may swing round as the camera
+                          # flies: the camera can only turn so fast (80 a second), and a player it flies round
+                          # faster than that is out of its picture. (The owner, of a strip of the first live match:
+                          # "it wasn't aimed at the action, and camera paned straight into an object" - its player
+                          # had turned, the camera flew 7 m round it in a second, and for most of a second nobody
+                          # was in the picture. 16 saved matches: nobody in the picture for 0.4 s or more 47 times
+                          # without this, 9 times with it and CHASE_SWING.)
+CHASE_SWING = 120.0       # degrees round its player the camera flies at most: further round is a cut
+CHASE_CLEAR = 0.25        # coming to rest, it stops short of space nobody has been in by this (metres)
+CHASE_CUT = 0.8           # with no way through free space to the best place: a cut, when that place is better by this
+CHASE_BAD_FOR = 0.6       # ... or when where it is has been no place to stand (too near, a wall) for this long
+                          # (0.5 and 0.3 s until 2026-11-13 10:00: live it cut every 5.2-5.6 s in its first two matches.
+                          # With these and the map from all replays, 32 saved matches: a cut every 7.3 s where it was
+                          # 6.4, behind its player 84.1 % where it was 83.4, kills shown 1754 where it was 1772 of 1953.
+                          # 1.1 and 1.0 s: its player outside the picture 2.3 % of the time where it was 1.7)
+# ... with as much of the fighting in its picture as can be ("group fights are good, ie more deaths/shooting in one
+# frame is good", the owner, 2026-11-13). All of it is part of the camera behind its player: switched off with it.
+GROUP_GAIN = 0.2          # what the other fighting players in a place's picture add to its worth, for each point of
+                          # what they are doing (a player aiming at an enemy: about 2), against being behind (0.3 and
+                          # 0.4 showed no more than 0.2 did)
+GROUP_CAP = 6.0           # ... counted up to this much
+GROUP_BUSY = 0.5          # ... a player doing less than this is not counted
+GROUP_AIM = 0.6           # how far the camera's aim goes from what its player aims at towards the middle of the fighting
+                          # in front of it (1.0: its own player outside the picture 2.2 % of the time, with 0.6 1.7 %)
+GROUP_AIM_FAR = 25.0      # ... of the players within this of the camera
+GROUP_AIM_COS = 0.5       # ... and within this (cosine: 60 degrees) of the way from the camera to its player
+CHASE_SPOT = 1            # 1: views are weighed by the picture from behind the player, where the camera would be put
+                          # (0: by the picture from the player's trail, where it no longer is)
+# The war rooms (war_room): a camera of the recorder's own, standing still
+WAR_DISTS = (6.5, 8.5, 11.0, 5.0, 14.0)  # metres from the middle of a room's players it may stand
+WAR_PITCH = (12.0, 22.0, 4.0)     # ... and degrees above them
+WAR_OFF = 2.5             # ... no nearer to any of them than this
+WAR_HOLD = 12.0           # seconds on one room before the other is shown, while both have players in them
+WAR_STAY = 0.6            # it stays where it is while it holds this share of the players it held when it was put there
+WAR_BAD_FOR = 1.0         # ... and moves when it has not for this many seconds
+WAR_OPEN = 0.5            # a line of which this share is through cubes players have been in is taken for open there ...
+WAR_LOOSE = 0.6           # ... and a player at the end of such a line counts this much of one seen for certain
+WAR_FAR = 13.0            # ... or the middle of them is further from it than this
+WAR_TAU = 1.2             # seconds its aim and its zoom take to follow them
+WAR_FOVY = (0.6, 1.1)     # the narrowest and widest it zooms to hold them
+FACE_TAU = 0.6           # seconds over which the way a player faces is taken (a head turns faster than a camera may)
+STEEP_COST = 0.5          # what a place steeper than 15 degrees costs for every 30 degrees more, against being behind
+SEAT_BEND = 1.2          # a place is not used when the player's path from it strays this far (metres) from the
                           # straight line to the player: it went round something that may be in the way
-LEASH = (6.0, 5.0, 4.0, 3.2, 2.5)  # metres the player may get from the camera before the camera follows: the
-                          # first of these whose place has a clear, straight line to the player
+LEASH = (6.0, 5.0, 4.0, 3.2)  # metres the player may get from the camera before the camera follows: the first
+                          # of these whose place has a clear, straight line to the player (2.5 was the shortest
+                          # until 2026-11-12: "too close when following sometimes")
 LEASH_SLACK = 0.4         # a camera standing still starts to follow when the player is this much further than that
-LEASH_NEAR = 2.0          # nearer than this the camera backs away along the trail, to LEASH_NEAR + LEASH_BACK
-LEASH_BACK = 1.2
+LEASH_NEAR = 2.5          # nearer than this the camera backs away along the trail, to LEASH_NEAR + LEASH_BACK
+LEASH_BACK = 1.5          # (2.0 and 1.2 until 2026-11-12: "too close when following sometimes")
 NEAR_FOR = 1.5            # seconds its player may be right at the camera (flying past) before the camera is put
                           # somewhere else
 NEARER_FOR = 2.0          # seconds the leash stays short once a wall has made it short (no to and fro)
 STAY_FAR = 9.0            # a camera that is not on its player's trail stays where it is while the player is nearer
                           # than this with a clear line; when it has to move it cuts to a place on the trail
 PARK_FAR = 16.0           # ... and with no such place it gives the view up when the player is further than this
-BLOCKED_FOR = 0.4         # seconds a wall must have been on the camera's line before the camera moves for it
+BLOCKED_FOR = 0.15        # seconds a wall must have been on the camera's line before the camera moves for it
+BLOCKED_AHEAD = 0.8       # ... or on its line to where the player will be in this many seconds: it comes nearer
+                          # before the player is behind the wall, not after (0: not looked at)
+BLOCKED_HURRY = 3.0       # times as hard it may speed up, and is pulled, while a wall is on its line: it pushes in
+                          # to the nearer place instead of gliding there ("what about stuff blocking players?")
+BLOCKED_SPEED = 10.0      # metres a second it flies at most while it hurries so (unless its player is faster):
+                          # without it the camera lurched at up to 28 m/s, 0.8-1.9 m in a frame
+SHORT_EVERY = 0.5         # seconds between two shortenings of the leash for a wall (1.0 until 2026-11-13)
 HOP = 1.5                 # the trail passing this near the camera again: the camera is on that newer part of it -
 HOP_FADE = 1.2            # without moving: it stands that much beside the trail, less with every metre it then flies
 TURN_TO = math.cos(math.radians(50))  # another player this near the way the camera looks is shown by turning to it
@@ -117,14 +215,18 @@ GAP_LEN = 0.001           # (the path length a gap is given, so that every point
 SMOOTH = 0.3              # the camera's place is the average of the trail this far and twice this far each way
 SPRING = 5.0              # how stiffly the camera goes to its place on the trail (1/s)
 SPRING_REACH = 1.5        # ... pulled as if that place were never further off than this (metres): no jolt
+CAM_ACC = 14.0            # metres a second its speed along the trail may change by in a second: it sets off and
+                          # stops gently ("smoothen the camera abit more when following someone")
 CATCH_UP = 20.0           # metres a second the camera may fly along the trail to keep up with a player darting off
 CUT_GAP = 12.0            # the camera's place on the trail this far from where it should be: cut there instead
 PASS_NEAR = 1.2           # ... as when flying there would take it this near its own player (through it)
 TRAIL_FOVY = 1.15         # vertical field of view of the trail view, radians (98 degrees across)
 ZOOM_HEIGHT = 0.22        # ... narrower when the player is far, so that it stays this share of the picture's height
 ZOOM_MOST = 0.5           # ... but not narrower than this
-AIM_OFF = 0.45            # the camera aims at what its player looks at, but at most this angle (radians) off the
-AIM_OFF_UP = 0.25         # player itself (less up and down), so that the player stays well inside the picture
+AIM_OFF = 0.55            # the camera aims at what its player looks at, but at most this angle (radians) off the
+AIM_OFF_UP = 0.30         # player itself (less up and down), so that the player stays inside the picture (0.45 and
+                          # 0.25 until 2026-11-12: "camera keep facing the person/shooter, rather then point down
+                          # range of the gun/weapon")
 AIM_TAU = 0.5             # seconds a change of that aim takes (a new enemy must not jerk the picture)
 LOOK_AHEAD = 6.0          # with no enemy aimed at: the point this far along the player's line of sight
 
@@ -252,6 +354,14 @@ class Walls:
         return True
 
 
+def not_loaded(p):
+    """A player of a /session frame that the game lists before it has loaded in: its head at exactly 0, 0, 0 - the
+    middle of the map, where it is not. It is nowhere: not in the map, not to be shown. (Live match A2A5A526,
+    2026-11-12: one for 24 s before the match; the game's follow view of it is a black picture.)"""
+    v = (p.get("head") or {}).get("position")
+    return isinstance(v, list) and len(v) == 3 and not any(v)
+
+
 class Player:
     __slots__ = ("uid", "pid", "name", "team", "pos", "vel", "look", "gun", "damage", "deaths", "kills", "inmap",
                  "live", "score", "enemy", "aimed")
@@ -278,7 +388,7 @@ class Player:
         self.damage = float(stats.get("damage") or 0.0)
         self.deaths = int(stats.get("deaths") or 0)
         self.kills = int(stats.get("kills") or 0)
-        self.inmap = _len(self.pos) < MAP_RADIUS
+        self.inmap = not not_loaded(p) and _len(self.pos) < MAP_RADIUS
         self.live = self.inmap
         self.score = 0.0
         self.enemy = None    # the enemy this player is most likely fighting
@@ -484,6 +594,125 @@ class Trail:
         return (x / 5, y / 5, z / 5), ((d[0] / n, d[1] / n, d[2] / n) if n > 1e-6 else (0.0, 0.0, 0.0))
 
 
+class FreeSpace:
+    """Where players' heads have been in saved replays of a map, in half-metre cubes (build_map_free.py builds it):
+    the one thing known about a place in a map that says it is inside the map and open. `sure`: cubes visited in
+    enough replays for a camera to stand there. `any`: in enough for a line of sight to pass through.
+    (map_free.py holds them as grids of bits; build_map_free.py says how many replays each needs, and why.)"""
+
+    def __init__(self, grid):
+        self.lo, self.shape, self.any, self.sure = grid
+        self.cell = map_free.VOXEL
+
+    @classmethod
+    def of(cls, map_name):
+        """the free space of that map, or None when there is none for it"""
+        g = map_free.grid(map_name) if map_free is not None else None
+        return cls(g) if g is not None else None
+
+    def index(self, p):
+        """which bit is the cube that p is in; -1: outside the grid"""
+        lo, cell = self.lo, self.cell
+        sx, sy, sz = self.shape
+        ix, iy, iz = int(p[0] // cell) - lo[0], int(p[1] // cell) - lo[1], int(p[2] // cell) - lo[2]
+        if 0 <= ix < sx and 0 <= iy < sy and 0 <= iz < sz:
+            return (ix * sy + iy) * sz + iz
+        return -1
+
+    def known(self, p):
+        """a player has been in the cube that p is in"""
+        i = self.index(p)
+        return i >= 0 and bool(self.any[i >> 3] & (1 << (i & 7)))
+
+    def open_at(self, p):
+        """a camera may stand at p"""
+        i = self.index(p)
+        return i >= 0 and bool(self.sure[i >> 3] & (1 << (i & 7)))
+
+    def known_share(self, a, b):
+        """the share of the straight line from a to b that is through cubes a player has been in"""
+        n = max(1, int(_dist(a, b) / (self.cell / 2)))
+        dx, dy, dz = (b[0] - a[0]) / n, (b[1] - a[1]) / n, (b[2] - a[2]) / n
+        return sum(1 for k in range(n + 1) if self.known((a[0] + dx * k, a[1] + dy * k, a[2] + dz * k))) / (n + 1)
+
+    def clear(self, a, b):
+        """every cube on the straight line from a to b has had a player in it"""
+        n = max(1, int(_dist(a, b) / (self.cell / 2)))
+        lo, cell, bits = self.lo, self.cell, self.any
+        sx, sy, sz = self.shape
+        dx, dy, dz = (b[0] - a[0]) / n, (b[1] - a[1]) / n, (b[2] - a[2]) / n
+        for k in range(n + 1):
+            ix, iy, iz = int((a[0] + dx * k) // cell) - lo[0], int((a[1] + dy * k) // cell) - lo[1], int((a[2] + dz * k) // cell) - lo[2]
+            if not (0 <= ix < sx and 0 <= iy < sy and 0 <= iz < sz):
+                return False
+            i = (ix * sy + iy) * sz + iz
+            if not bits[i >> 3] & (1 << (i & 7)):
+                return False
+        return True
+
+
+class Rooms:
+    """The war rooms of a map - the rooms 250 m outside it where the teams wait before a round: where players' heads
+    have been in each (map_free.py), as a FreeSpace of its own."""
+
+    def __init__(self, grids):
+        self.grids = [FreeSpace(g) for g in grids]
+
+    @classmethod
+    def of(cls, map_name):
+        """the war rooms of that map, or None when none are known"""
+        grids = map_free.rooms(map_name) if map_free is not None and hasattr(map_free, "rooms") else None
+        return cls(grids) if grids else None
+
+    def room_of(self, p):
+        """the room that p is in, or None"""
+        for g in self.grids:
+            if g.index(p) >= 0:
+                return g
+        return None
+
+
+def ways_behind(face):
+    """Directions from a player to places behind it: straight behind the way it faces, 20, 40 and 60 degrees to
+    either side and - for a player with its back to a wall - square to either side; each a little above (10
+    degrees), level, well above (25) and a little below. With each: which one it is (for staying with it)."""
+    if abs(face[0]) + abs(face[2]) < 1e-6:
+        back = (0.0, 0.0, 1.0)
+    else:
+        back = _unit((-face[0], 0.0, -face[2]))
+    return [(yp, ((back[0] * c + back[2] * s) * cp, sp, (-back[0] * s + back[2] * c) * cp)) for yp, c, s, cp, sp in BEHIND_WAYS]
+
+
+BEHIND_WAYS = [((yi, pi), math.cos(math.radians(yaw)), math.sin(math.radians(yaw)), math.cos(math.radians(pitch)),
+                math.sin(math.radians(pitch)))
+               for yi, yaw in enumerate((0, 20, -20, 40, -40, 60, -60, 90, -90)) for pi, pitch in enumerate((10, 0, 25, -10))]
+
+
+def turned(f, g, share):
+    """The direction f turned `share` of the way to the direction g (both of length 1). Turned, not mixed: a head
+    that has turned right round is followed round - a mix of the two would stay where it was, or pass through
+    nothing. (Right round, there is no shortest way: about the vertical.)"""
+    c = max(-1.0, min(1.0, f[0] * g[0] + f[1] * g[1] + f[2] * g[2]))
+    angle = math.acos(c)
+    if angle < 1e-3:
+        return g
+    s = math.sin(angle)
+    if s < 0.02:
+        axis = (0.0, 1.0, 0.0) if abs(f[1]) < 0.99 else (1.0, 0.0, 0.0)
+        ca, sa = math.cos(share * angle), math.sin(share * angle)
+        dot = axis[0] * f[0] + axis[1] * f[1] + axis[2] * f[2]
+        cross = (axis[1] * f[2] - axis[2] * f[1], axis[2] * f[0] - axis[0] * f[2], axis[0] * f[1] - axis[1] * f[0])
+        return _unit(tuple(f[i] * ca + cross[i] * sa + axis[i] * dot * (1.0 - ca) for i in range(3)))
+    a, b = math.sin((1.0 - share) * angle) / s, math.sin(share * angle) / s
+    return _unit((f[0] * a + g[0] * b, f[1] * a + g[1] * b, f[2] * a + g[2] * b))
+
+
+def rise_of(cam, pos):
+    """degrees a camera at `cam` is above (or, negative, below) what is at `pos`: 90 is straight above"""
+    d = _dist(cam, pos)
+    return math.degrees(math.asin(max(-1.0, min(1.0, (cam[1] - pos[1]) / d)))) if d > 1e-6 else 0.0
+
+
 def frame_of(way):
     """(left, up) of a level camera that looks along the unit vector `way`."""
     left = level_left(way)
@@ -514,6 +743,19 @@ class Director:
         self.pose = None
         self.follow = True            # nobody to aim at: the caller should show the game's follow view
         self.trails = {}              # uid -> Trail
+        self.behind = bool(CHASE)     # the camera may stand behind its player off the trail (the caller's switch)
+        self.face = {}                # uid -> the way that player faces, taken over FACE_TAU
+        self.free = None              # the map's FreeSpace, when there is one
+        self.chaseVel = (0.0, 0.0, 0.0)   # how the camera behind its player is flying
+        self.chaseSlot = None         # which of the places behind its player it is flying to
+        self.chaseBad = 0.0           # seconds where it stands has been no place to stand
+        self.chasing = False          # the camera behind its player put it where it is (not the one on the trail)
+        self.rooms = None             # the map's war rooms (Rooms), when they are known
+        self.war = None               # the camera in a war room: its room, place, aim, zoom, since when (war_room)
+        self.warCam = 0               # how many places it has had
+        self.warTick = None           # when war_room was last called
+        self.groupHere = 0.0          # what the fighting in the picture adds to where the camera is, and to where it
+        self.groupSlot = 0.0          # is flying to (looked at every fifth tick)
         self.scores = {}              # uid -> (score, uid of the enemy it is fighting, aiming at it) from the last scoring
         self.dead = {}                # uid -> [killed at, seen out of the map since]
         self.tally = {}               # uid -> (deaths, kills) counted by the game, as last seen
@@ -535,6 +777,7 @@ class Director:
         self.wantRate = 0.0           # ... and how fast that moves (eased)
         self.following = False        # the leash is taut: it is following its player along the trail
         self.blockedFor = 0.0         # seconds the map model has shown a wall between it and its player
+        self.aheadFor = 0.0           # ... and between it and where its player will be (BLOCKED_AHEAD)
         self.nearFor = 0.0            # seconds its player has been right at it (nearer than 0.7 x LEASH_NEAR)
         self.nearer = (0, 0.0)        # (which of LEASH at least, until when): after a wall made the leash short
         self.shortAt = 0.0            # when the leash was last made shorter
@@ -556,9 +799,12 @@ class Director:
         # how often what happened (for the log and the simulation): trail views, cuts, fixed-camera views, times
         # there was nothing to show, views had by turning, fixed-camera views for a crowd, times a wall made the
         # camera come nearer, and the cuts within one view by their reason
+        # ("chase": ticks the camera behind its player ran, "chase off": ticks it had no place and the one on the
+        # trail ran; "on a player" / "behind": ticks with a player's camera, and those with it behind that player)
         self.counts = {"subjects": 0, "cameras": 0, "static": 0, "follow": 0, "turned": 0, "crowd": 0, "nearer": 0,
                        "cut: too far to fly": 0, "cut: through its player": 0, "cut: gap in the trail": 0,
-                       "cut: off the trail": 0}
+                       "cut: off the trail": 0, "cut: behind its player": 0, "chase": 0, "chase off": 0,
+                       "on a player": 0, "behind": 0}
 
     def lost(self):
         """Somebody else moved the camera (the celebration room shots, the war rooms): start again at the next tick."""
@@ -655,7 +901,7 @@ class Director:
         the player has not flown even the shortest of them."""
         last = len(LEASH) - 1
         i = self.nearer[0] if now < self.nearer[1] else 0
-        if self.blockedFor > BLOCKED_FOR and now - self.shortAt > 1.0:
+        if (self.blockedFor > BLOCKED_FOR or self.aheadFor > BLOCKED_FOR) and now - self.shortAt > SHORT_EVERY:
             k = i
             while k < last:
                 if LEASH[k] <= dist - 0.3:  # (nearer than the camera is already)
@@ -692,6 +938,10 @@ class Director:
         else the best place on p's trail. None: nowhere."""
         if (current and self.camPos is not None and self.camFrom == "trail") or self.turns_to(p):
             return self.camPos
+        if CHASE_SPOT and self.behind and self.free is not None:
+            place = self.chase_spot(p)  # (where it would really be put: what that picture holds is what counts)
+            if place is not None:
+                return place
         seat = self.seat(p)
         return seat[1] if seat is not None else None
 
@@ -708,8 +958,10 @@ class Director:
 
     def aim_off(self, pos, p):
         """Where a camera at `pos` should look when it shows player p, as an offset from p: at what p is looking at
-        or shooting at - the enemy it aims at, else the point ahead along its line of sight - but no further off p
-        itself than AIM_OFF (less up and down: the picture is wider than high), so that p stays well inside."""
+        or shooting at - the enemy it aims at, else the point ahead along its line of sight; with the camera behind
+        its player, GROUP_AIM of the way from there to the middle of the fighting in front of the camera - but no
+        further off p itself than AIM_OFF (less up and down: the picture is wider than high), so that p stays well
+        inside."""
         toP = _sub(p.pos, pos)
         reach = max(1.0, _len(toP))
         enemy = p.enemy
@@ -718,6 +970,24 @@ class Director:
         else:
             target = (p.pos[0] + p.look[0] * LOOK_AHEAD, p.pos[1] + p.look[1] * LOOK_AHEAD,
                       p.pos[2] + p.look[2] * LOOK_AHEAD)
+        if GROUP_AIM > 0.0 and self.behind and self.free is not None:
+            # towards the middle of the fighting in front of the camera, when there is more of it than the one
+            # enemy: the other players who are doing something, by how much (the one aimed at twice)
+            ahead = _unit(toP)
+            sx = sy = sz = sw = 0.0
+            for q in self.live:
+                if q is p or q.uid == p.uid or q.score < GROUP_BUSY:
+                    continue
+                to = _sub(q.pos, pos)
+                d = _len(to)
+                if d > GROUP_AIM_FAR or d < 1.0 or _cos(ahead, to) < GROUP_AIM_COS:
+                    continue
+                w = min(2.5, q.score) * (2.0 if q is enemy and p.aimed else 1.0)
+                sx, sy, sz, sw = sx + q.pos[0] * w, sy + q.pos[1] * w, sz + q.pos[2] * w, sw + w
+            if sw > 0.0:
+                k = GROUP_AIM
+                target = (target[0] + (sx / sw - target[0]) * k, target[1] + (sy / sw - target[1]) * k,
+                          target[2] + (sz / sw - target[2]) * k)
         a, b = _unit(toP), _unit(_sub(target, pos))
         b = _unit((b[0], a[1] + max(-AIM_OFF_UP, min(AIM_OFF_UP, b[1] - a[1])), b[2]))
         c = max(-1.0, min(1.0, a[0] * b[0] + a[1] * b[1] + a[2] * b[2]))
@@ -901,14 +1171,139 @@ class Director:
 
     # ---- one tick ----------------------------------------------------------------------------------------
 
-    def tick(self, frame, now):
-        mapName = frame.get("map_name")
+    def new_map(self, mapName):
+        """What is known of the map the frames are of: walls, free space, war rooms, the game's fixed cameras."""
         if mapName != self.map:
             self.map, self.walls = mapName, Walls(mapName)
+            self.free = FreeSpace.of(mapName)
+            self.rooms, self.war = Rooms.of(mapName), None
             cams = getattr(map_geometry, "STATIC_CAMERAS", {}).get(mapName, ()) if map_geometry is not None else ()
             # (a camera that looks exactly along +z is not one of the level's: it is where the game's camera
             # stands before it has been given anything to show)
             self.statics = [tuple(c) for c in cams if len(c) >= 7 and not (abs(c[3]) < 0.01 and abs(c[4]) < 0.01)]
+
+    def war_room(self, frame, now):
+        """Everybody is in the war rooms (before a round): a camera of the recorder's own there - standing still at
+        a place players have been, some metres from the middle of one room's players and a little above them,
+        turned and zoomed to hold them. In place of the game's follow view, which slides about behind one player and
+        is moved on to the next every 12 s ("it randomly went to the side": the owner, of three strips of it in a
+        row, 2026-11-13). It shows one room for WAR_HOLD seconds, then the other when that has players too, and
+        moves within a room only when it no longer sees most of its players. The pose, or None when no room or no
+        such place is known - the caller then falls back on the follow view."""
+        self.new_map(frame.get("map_name"))
+        dt = min(0.2, max(0.001, now - self.warTick)) if self.warTick is not None else 1.0 / 30
+        gone = self.warTick is None or now - self.warTick > 2.0  # (it was elsewhere meanwhile: a round, the follow view)
+        self.warTick = now
+        if self.rooms is None:
+            return None
+        there = {}  # room -> its players
+        for p in players_of(frame):
+            if not p.inmap and _len(p.pos) > MAP_RADIUS:
+                room = self.rooms.room_of(p.pos)
+                if room is not None:
+                    there.setdefault(room, []).append(p)
+        if not there:
+            self.war = None
+            return None
+        war = None if gone else self.war
+        room = war["room"] if war is not None else None
+        if room not in there or (now - war["since"] >= WAR_HOLD and len(there) > 1):
+            # the first room, or the room has emptied, or it has had its time: the fullest of the others
+            room = max((r for r in there if r is not room), key=lambda r: len(there[r]), default=room)
+            war = None
+        if room not in there:
+            self.war = None
+            return None
+        ps = there[room]
+        mid = tuple(sum(p.pos[i] for p in ps) / len(ps) for i in range(3))
+        widest = math.tan(WAR_FOVY[1] / 2) * 0.92
+
+        def holds(point):
+            """How many of the room's players a camera at `point` that looks at the middle of them has in its widest
+            picture: one for each with a line through cubes players have been in all the way, WAR_LOOSE for each with
+            such cubes along WAR_OPEN of the line. (Players have been in a ninth of a war room's cubes - they stand
+            about in it, they do not fly through it - so a line across its open middle is seldom known all the way;
+            asked for all the way, there was no place at all 9-12 % of the time.)"""
+            way = _unit(_sub(mid, point))
+            left, up = frame_of(way)
+            total = 0.0
+            for p in ps:
+                if in_picture(_sub(p.pos, point), way, left, up, widest):
+                    if room.clear(point, p.pos):
+                        total += 1.0
+                    elif room.known_share(point, p.pos) >= WAR_OPEN:
+                        total += WAR_LOOSE
+            return total
+
+        def best_place(old):
+            """(what it is worth, how many players it holds, where) of the best place round the middle of them, or None"""
+            best = None
+            for yaw in range(0, 360, 30):
+                c, s = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
+                for pi, pitch in enumerate(WAR_PITCH):
+                    cp, sp = math.cos(math.radians(pitch)), math.sin(math.radians(pitch))
+                    for d in WAR_DISTS:
+                        point = (mid[0] + c * cp * d, mid[1] + sp * d, mid[2] + s * cp * d)
+                        if not room.open_at(point) or min(_dist(point, p.pos) for p in ps) < WAR_OFF:
+                            continue
+                        seen = holds(point)
+                        if not seen:
+                            continue
+                        # (as many of them as can be; then the nearer place, the lower, the one nearer the last)
+                        score = seen - 0.03 * d - 0.1 * pi - (0.03 * min(10.0, _dist(point, old)) if old else 0.0)
+                        if best is None or score > best[0]:
+                            best = (score, seen, point)
+            return best
+
+        self.ticks += 1
+        if war is not None:
+            # Still good where it is? (Looked at twice a second: lines of sight are what costs time.) It stays while
+            # it holds most of those it held when it was put there; and every four seconds it looks whether another
+            # place would hold two more.
+            if self.ticks % 15 == 0 or war["bad"] > 0.0:
+                seen = holds(war["pos"])
+                good = (seen >= max(WAR_LOOSE, WAR_STAY * min(war["held"], len(ps))) - 1e-9 and _dist(war["pos"], mid) <= WAR_FAR
+                        and min(_dist(war["pos"], p.pos) for p in ps) >= WAR_OFF * 0.6)
+                war["bad"] = 0.0 if good else war["bad"] + dt
+                if good and self.ticks % 120 == 0 and now - war["placed"] >= WAR_HOLD / 2:
+                    other = best_place(war["pos"])
+                    if other is not None and other[1] >= seen + 2:
+                        war["bad"] = WAR_BAD_FOR + 1.0
+            if war["bad"] > WAR_BAD_FOR:
+                war = None
+        if war is None:
+            old = self.war["pos"] if self.war is not None and self.war["room"] is room and not gone else None
+            best = best_place(old)
+            if best is None:
+                self.war = None
+                return None  # no place that shows any of them: the follow view
+            self.warCam += 1
+            war = {"room": room, "pos": best[2], "held": best[1], "aim": None, "fovy": None, "bad": 0.0, "placed": now,
+                   "since": now if self.war is None or self.war["room"] is not room or gone else self.war["since"]}
+        self.war = war
+        # where it looks and how wide: the middle of the players, wide enough to hold them all
+        pos = war["pos"]
+        way = _unit(_sub(mid, pos))
+        left, up = frame_of(way)
+        need = 0.0
+        for p in ps:
+            to = _sub(p.pos, pos)
+            z = to[0] * way[0] + to[1] * way[1] + to[2] * way[2]
+            if z > 0.3:
+                need = max(need, abs(to[0] * up[0] + to[1] * up[1] + to[2] * up[2]) / z,
+                           abs(to[0] * left[0] + to[1] * left[1] + to[2] * left[2]) / z / ASPECT)
+        fovy = max(WAR_FOVY[0], min(WAR_FOVY[1], 2.0 * math.atan(need * 1.35 + 0.08)))
+        if war["aim"] is None:
+            war["aim"], war["fovy"] = mid, fovy
+        else:
+            e = 1.0 - math.exp(-dt / WAR_TAU)
+            war["aim"] = tuple(war["aim"][i] + (mid[i] - war["aim"][i]) * e for i in range(3))
+            war["fovy"] += (fovy - war["fovy"]) * e
+        still = (0.0, 0.0, 0.0)
+        return (pos, still, war["aim"], still, war["fovy"], ("war", self.warCam), now)
+
+    def tick(self, frame, now):
+        self.new_map(frame.get("map_name"))
         players = players_of(frame)
         since = min(3.0, max(0.001, now - self.lastTick)) if self.lastTick is not None else 1.0 / 30
         dt = min(0.2, since)
@@ -953,6 +1348,12 @@ class Director:
                 trail.add(p.pos, since, p.vel)
             elif not p.inmap or now - d[0] > DEATH_HOLD:
                 trail.clear()  # (a body just fallen keeps its trail: the camera may still be on it)
+            if self.free is not None:
+                f = self.face.get(p.uid)
+                if f is None or not p.live:
+                    self.face[p.uid] = p.look
+                else:
+                    self.face[p.uid] = turned(f, _unit(p.look), 1.0 - math.exp(-dt / FACE_TAU))
         if self.ticks % 900 == 0:  # players who left the match
             here = {p.uid for p in players}
             for known in (self.trails, self.tally, self.cameIn, self.wasIn, self.lastShown, self.killAt):
@@ -1029,11 +1430,254 @@ class Director:
         old, way = self.camPos, self.camWay
         self.camTrail, self.camAt, self.camSpeed, self.camOff = key, at, 0.0, (0.0, 0.0, 0.0)
         self.wantWas, self.wantRate, self.following, self.blockedFor, self.nearFor = at, 0.0, False, 0.0, 0.0
+        self.aheadFor = 0.0
         if (old is None or way is None or _dist(old, pos) > GLIDE
                 or _cos(way, _sub(subject.pos, pos)) < GLIDE_TURN):
             self.aim = None
             self.cut()
         self.camPos, self.camFrom = pos, "trail"
+
+    def note_behind(self, subject, C):
+        """For the log: a tick with a player's camera at C - and whether that is behind the player (the player faces
+        away from it, within 60 degrees)."""
+        self.counts["on a player"] += 1
+        if _cos(self.face.get(subject.uid, subject.look), _sub(subject.pos, C)) > 0.5:
+            self.counts["behind"] += 1
+
+    def places_behind(self, P, f, ways=None):
+        """The places behind a player at P that faces f in which a camera may stand, best first by what can be told
+        without looking along a line: (how far behind less what its distance and steepness cost, which, where)."""
+        free = self.free
+        cands = []
+        for yp, way in (ways or ways_behind(f)):
+            for dist in CHASE_DISTS:
+                point = (P[0] + way[0] * dist, P[1] + way[1] * dist, P[2] + way[2] * dist)
+                if free.open_at(point):
+                    w = (_cos(f, _sub(P, point)) - CHASE_DIST_COST * abs(dist - CHASE_BEST)
+                         - STEEP_COST * max(0.0, abs(math.degrees(math.asin(way[1]))) - 15.0) / 30.0)
+                    cands.append((w, (yp, dist), point))
+        cands.sort(reverse=True)
+        return cands
+
+    def chase_spot(self, p):
+        """Where the camera would be put for a new view of player p from behind it - or None when there is no such
+        place (the view is then from its trail)."""
+        P = p.pos
+        looked = 0
+        for w, slot, point in self.places_behind(P, self.face.get(p.uid, p.look)):
+            if self.free.clear(point, P) and (not CHASE_WALLS or self.walls.clear(point, P)):
+                return point
+            looked += 1
+            if looked >= 10:
+                break
+        return None
+
+    def company(self, point, subject):
+        """What else of the fighting the picture of `subject` from `point` would hold ("group fights are good, ie
+        more deaths/shooting in one frame is good"): the other players who are doing something, in the picture with
+        a clear line - nearer ones more, the one its player aims at most. As much as it adds to a place's worth."""
+        P = subject.pos
+        off = self.aim_off(point, subject)
+        way = _unit((P[0] + off[0] - point[0], P[1] + off[1] - point[1], P[2] + off[2] - point[2]))
+        left, up = frame_of(way)
+        tan_half = math.tan(TRAIL_FOVY / 2)
+        total = 0.0
+        for q in self.live:
+            if q is subject or q.uid == subject.uid or q.score < GROUP_BUSY:
+                continue
+            to = _sub(q.pos, point)
+            d = _len(to)
+            if d > VIEW_RANGE or d < 1.0 or not in_picture(to, way, left, up, tan_half) or not self.walls.clear(point, q.pos):
+                continue
+            total += min(2.5, q.score) * min(1.0, max(0.25, 12.0 / d))
+            if q is subject.enemy and subject.aimed:
+                total += 1.0
+        return GROUP_GAIN * min(GROUP_CAP, total)
+
+    def chase_camera(self, subject, dt, now, changed):
+        """The camera behind its player ("it shouldn't be facing the player, it should be behind them"): at one of
+        the places ways_behind() names that is known to be free, with a line to the player through free space. It
+        stays where it is while that is nearly as good as the best of them, flies to a better one through free
+        space, and cuts only when there is no way through. False when there is no such place and where the camera
+        is will not do either: the trail camera then takes over."""
+        free, walls, P = self.free, self.walls, subject.pos
+        f = self.face.get(subject.uid, subject.look)
+
+        def sees(point):
+            """the line from `point` to its player is free (and, with CHASE_WALLS, has no wall of the map models on it)"""
+            return free.clear(point, P) and (not CHASE_WALLS or walls.clear(point, P))
+
+        def worth(point):
+            """how good a place to stand `point` is - None when it is none"""
+            d = _dist(point, P)
+            if d < CHASE_NEAR or d > CHASE_FAR or not sees(point):
+                return None
+            return (_cos(f, _sub(P, point)) - CHASE_DIST_COST * abs(d - CHASE_BEST)
+                    - STEEP_COST * max(0.0, abs(rise_of(point, P)) - 15.0) / 30.0)
+
+        C = self.camPos
+        here = worth(C) if C is not None and free.known(C) else None
+        if changed and (here is None or not self.turns_to(subject)):
+            C = here = None  # a new view that the camera cannot show by turning a little: to the best place at once
+        best = None  # (score with what flying there costs, score, slot, point, whether there is a way through)
+
+        def weigh(w, slot, point):
+            """a usable place as a candidate: what it is worth less what getting there costs"""
+            reach = C is None or (_dist(C, point) <= CHASE_FLY and free.clear(C, point))
+            if reach and C is not None:
+                # (not through its own player: the straight way there must keep off it)
+                to, tp = _sub(point, C), _sub(P, C)
+                k = max(0.0, min(1.0, (to[0] * tp[0] + to[1] * tp[1] + to[2] * tp[2]) / max(1e-9, to[0] ** 2 + to[1] ** 2 + to[2] ** 2)))
+                reach = _dist((C[0] + to[0] * k, C[1] + to[1] * k, C[2] + to[2] * k), P) >= CHASE_PASS
+            if reach and C is not None and CHASE_SWING > 0.0:
+                # nor far round its player: a swing that wide is a cut, not a flight
+                reach = _cos(_sub(C, P), _sub(point, P)) >= math.cos(math.radians(CHASE_SWING))
+            s = w + (CHASE_KEEP if slot == self.chaseSlot else 0.0)
+            if C is not None:
+                s -= CHASE_MOVE_COST * min(8.0, _dist(C, point)) + (0.0 if reach else CHASE_CUT)
+            return (s, w, slot, point, reach)
+
+        ways = ways_behind(f)
+        if changed or C is None or here is None or self.ticks % 5 == 0:
+            # All the places, best first by what can be told without looking along a line; the lines of the best few
+            # only (a look along a line is what costs time, and this runs thirty times a second).
+            cands = self.places_behind(P, f, ways)
+            most = GROUP_GAIN * GROUP_CAP  # (what the fighting in a place's picture can add to it at most)
+            self.groupHere = self.company(C, subject) if here is not None and GROUP_GAIN > 0.0 else 0.0
+            self.groupSlot = 0.0
+            looked = 0
+            for w, slot, point in cands:
+                if best is not None and w + most + CHASE_KEEP <= best[0]:
+                    break  # (nothing further down the list can be better)
+                if not sees(point):
+                    continue
+                extra = self.company(point, subject) if GROUP_GAIN > 0.0 else 0.0
+                cand = weigh(w + extra, slot, point)
+                if best is None or cand[0] > best[0]:
+                    best, self.groupSlot = cand, extra
+                looked += 1
+                if looked >= (6 if GROUP_GAIN <= 0.0 else 9):
+                    break
+        elif self.chaseSlot is not None:
+            # on its way: the place it is flying to, as its player moves on
+            yp, dist = self.chaseSlot
+            way = dict(ways)[yp]
+            point = (P[0] + way[0] * dist, P[1] + way[1] * dist, P[2] + way[2] * dist)
+            if free.open_at(point):
+                w = worth(point)
+                if w is not None:
+                    best = weigh(w + self.groupSlot, self.chaseSlot, point)
+        if here is not None:
+            here += self.groupHere
+        self.chaseBad = 0.0 if here is not None else self.chaseBad + dt
+        if best is None and here is None:
+            # no place behind its player, and where it is will not do either. The camera on the trail takes over:
+            # at once when that one put it here, else when this has lasted (a line cut for a moment is waited out)
+            if C is None or not self.chasing or self.chaseBad > CHASE_BAD_FOR:
+                self.chaseSlot, self.chaseVel, self.chasing = None, (0.0, 0.0, 0.0), False
+                self.counts["chase off"] += 1
+                return False
+        self.chasing = True
+        vel = (0.0, 0.0, 0.0)
+        if C is None:
+            # a new view (or the first place): there at once
+            C, self.chaseSlot, self.chaseVel = best[3], best[2], (0.0, 0.0, 0.0)
+            self.aim = None
+            self.cut()
+        elif best is not None and (here is None or best[0] > here + CHASE_SLACK or _dist(C, P) > CHASE_LEASH
+                                   or self.chaseSlot is not None and _dist(C, best[3]) > 0.3 and best[2] == self.chaseSlot):
+            if best[4]:
+                # fly there, through free space: speed up and slow down gently, no faster than need be
+                self.chaseSlot = best[2]
+                to = _sub(best[3], C)
+                d = _len(to)
+                top = min(CATCH_UP, max(CHASE_SPEED, 1.3 * _len(subject.vel)))
+
+                def round_cap(v):
+                    """the fastest the camera may fly the way v without the line to its player swinging round
+                    faster than CHASE_TURN (straight towards its player or away from it: as fast as it likes)"""
+                    n, toP = _len(v), _sub(P, C)
+                    dp = _len(toP)
+                    if CHASE_TURN <= 0.0 or n < 1e-6 or dp < 1e-6:
+                        return 1e9
+                    c = (v[0] * toP[0] + v[1] * toP[1] + v[2] * toP[2]) / (n * dp)
+                    return math.radians(CHASE_TURN) * dp / max(0.05, math.sqrt(max(0.0, 1.0 - c * c)))
+
+                top = min(top, round_cap(to))
+                # (the place moves with its player: part of the player's speed that way is the camera's from the
+                # start, or it would trail a fast player by that speed times CHASE_EASE - 3.6 m at 8 m/s. Along the
+                # line to the place only: that line is the one known to be free.)
+                if d > 1e-6:
+                    way = (to[0] / d, to[1] / d, to[2] / d)
+                    lead = CHASE_LEAD * max(0.0, subject.vel[0] * way[0] + subject.vel[1] * way[1] + subject.vel[2] * way[2])
+                    want = tuple(x * min(top, d / CHASE_EASE + lead) for x in way)
+                else:
+                    want = (0.0, 0.0, 0.0)
+                dv = _sub(want, self.chaseVel)
+                m = _len(dv)
+                if m > CHASE_ACC * dt:
+                    dv = tuple(x * CHASE_ACC * dt / m for x in dv)
+                vel = self.chaseVel = tuple(self.chaseVel[i] + dv[i] for i in range(3))
+                cap, m = round_cap(vel), _len(vel)
+                if m > cap:
+                    vel = self.chaseVel = tuple(x * cap / m for x in vel)
+                step = tuple(v * dt for v in vel)
+                on = (C[0] + step[0], C[1] + step[1], C[2] + step[2]) if _len(step) < d else best[3]
+                if not free.known(on) and d > 1e-6:
+                    # Its own momentum (the place moves with its player, and its speed may only change gently)
+                    # would carry it off the straight line to the place, into a cube nobody has been in: along
+                    # the line then, which is known to be free all the way, at the speed it has.
+                    speed = min(_len(vel), d / dt)
+                    vel = self.chaseVel = tuple(x * speed for x in way)
+                    on = (C[0] + vel[0] * dt, C[1] + vel[1] * dt, C[2] + vel[2] * dt)
+                    self.counts["chase: kept to the free line"] = self.counts.get("chase: kept to the free line", 0) + 1
+                C = on
+                if _dist(C, best[3]) < 0.05:
+                    self.chaseSlot = None  # arrived: it stands
+            elif here is None and self.chaseBad > CHASE_BAD_FOR or here is not None and best[1] > here + CHASE_CUT + CHASE_SLACK:
+                d = _dist(C, P)
+                why = ("chase cut: a better place, no way there" if here is not None else
+                       "chase cut: its player too far" if d > CHASE_FAR else "chase cut: its player too near" if d < CHASE_NEAR
+                       else "chase cut: where it stands is not known" if not free.known(C)
+                       else "chase cut: its line to its player not known to be free")
+                self.counts[why] = self.counts.get(why, 0) + 1
+                C, self.chaseSlot, self.chaseVel = best[3], None, (0.0, 0.0, 0.0)
+                self.aim = None
+                self.counts["cut: behind its player"] += 1
+                self.cut()
+            else:
+                self.chaseVel = (0.0, 0.0, 0.0)
+        else:
+            self.chaseSlot = None
+            if _len(self.chaseVel) > 0.0:  # (coming to rest)
+                m = _len(self.chaseVel)
+                k = max(0.0, m - CHASE_ACC * dt) / m
+                vel = self.chaseVel = tuple(v * k for v in self.chaseVel)
+                on = (C[0] + vel[0] * dt, C[1] + vel[1] * dt, C[2] + vel[2] * dt)
+                m = _len(vel)
+                # (a quarter of a metre further on as well: the camera that is sent runs a little ahead of this one)
+                if m <= 0.0 or (free.known(on) and free.known(tuple(on[i] + vel[i] / m * CHASE_CLEAR for i in range(3)))):
+                    C = on
+                else:
+                    # not on into a cube nobody has been in: it stops where it is. (A whole replay, Fission
+                    # 98AB2B8F: it came to rest 10 cm inside one and stood there for a third of a second.)
+                    vel = self.chaseVel = (0.0, 0.0, 0.0)
+                    self.counts["chase: stopped short of unknown space"] = self.counts.get("chase: stopped short of unknown space", 0) + 1
+        self.counts["chase"] += 1
+        self.note_behind(subject, C)
+        self.camPos, self.camTrail, self.camFrom = C, None, "trail"  # (a player's camera, as the one on its trail is)
+        self.camSpeed, self.following, self.blockedFor, self.nearFor, self.aheadFor = 0.0, False, 0.0, 0.0, 0.0
+        wanted = self.aim_off(C, subject)
+        if self.aim is None:
+            self.aim = wanted
+        else:
+            e = 1.0 - math.exp(-dt / AIM_TAU)
+            self.aim = tuple(self.aim[i] + (wanted[i] - self.aim[i]) * e for i in range(3))
+        focus = (P[0] + self.aim[0], P[1] + self.aim[1], P[2] + self.aim[2])
+        self.camWay = _unit(_sub(focus, C))
+        fovy = min(TRAIL_FOVY, max(ZOOM_MOST, 2.0 * math.atan(1.8 / (2.0 * ZOOM_HEIGHT * max(1.0, _dist(C, P))))))
+        self.pose = (C, vel, focus, subject.vel, fovy, self.camId, now)
+        return True
 
     def trail_camera(self, subject, dt, now, changed):
         """The camera of a trail view: on its player's own path, standing still while the player is within the
@@ -1042,6 +1686,9 @@ class Director:
         key = (subject.uid, trail.gen)
         P = subject.pos
         usable = len(trail.pts) >= 2
+        if self.behind and self.free is not None and self.chase_camera(subject, dt, now, changed):
+            return
+        self.chasing = False
         if changed:
             # A new view. From where the camera is, if that shows the player well: it turns, no cut.
             if self.turns_to(subject):
@@ -1061,6 +1708,10 @@ class Director:
         C = self.camPos
         dist = _dist(C, P)
         self.blockedFor = 0.0 if self.walls.clear(C, P) else self.blockedFor + dt
+        if BLOCKED_AHEAD > 0.0:
+            v = subject.vel
+            soon = (P[0] + v[0] * BLOCKED_AHEAD, P[1] + v[1] * BLOCKED_AHEAD, P[2] + v[2] * BLOCKED_AHEAD)
+            self.aheadFor = 0.0 if self.walls.clear(C, soon) else self.aheadFor + dt
         self.nearFor = self.nearFor + dt if dist < LEASH_NEAR * 0.7 else 0.0
         on = self.camTrail == key and usable
         # The camera's place on the trail may be beside the trail (camOff): it is taken on to a part of the trail
@@ -1120,14 +1771,24 @@ class Director:
                 # Go where it should be and as fast as that moves: no lag behind a player flying steadily, no jerk.
                 # (A step in where it should be - the leash made shorter, backing away - is not a speed, and the
                 # pull towards a place far off is that of one SPRING_REACH away: it sets off gently.)
-                step = want - self.wantWas
+                # (Told to stay where it is, its own drift is no speed to keep up with: it comes to rest. Taken for one,
+                # a camera whose speed may only change gently crept back along the trail at 0.17 m/s for good.)
+                step = 0.0 if want == self.camAt else want - self.wantWas
                 if abs(step) <= 0.6:
                     rate = max(-CATCH_UP, min(CATCH_UP, step / dt))
                     self.wantRate += (rate - self.wantRate) * (1.0 - math.exp(-dt / 0.2))
                 self.wantWas = want
-                pull = max(-SPRING_REACH, min(SPRING_REACH, want - self.camAt))
-                self.camSpeed += (SPRING * SPRING * pull + 2.0 * SPRING * (self.wantRate - self.camSpeed)) * dt
-                self.camSpeed = max(-CATCH_UP, min(CATCH_UP, self.camSpeed))
+                # (Behind a wall it hurries on to the nearer place: live, 2026-11-12, its player was behind a wall 5 %
+                # of the time whether the camera came nearer after 0.4 s or after 0.15 s - it was the gliding there
+                # that took the time.)
+                hurry = BLOCKED_HURRY if self.blockedFor > BLOCKED_FOR and want > self.camAt else 1.0
+                spring, reach = SPRING * math.sqrt(hurry), SPRING_REACH * hurry
+                pull = max(-reach, min(reach, want - self.camAt))
+                push = (spring * spring * pull + 2.0 * spring * (self.wantRate - self.camSpeed)) * dt
+                self.camSpeed += max(-CAM_ACC * hurry * dt, min(CAM_ACC * hurry * dt, push))  # (else it sets off and stops gently)
+                # (hurrying, it does not fly faster than BLOCKED_SPEED - or than its player, if that is faster)
+                top = CATCH_UP if hurry <= 1.0 else min(CATCH_UP, max(BLOCKED_SPEED, 1.2 * abs(self.wantRate)))
+                self.camSpeed = max(-CATCH_UP, min(top, self.camSpeed))
                 was = self.camAt
                 self.camAt += self.camSpeed * dt
                 if trail.gap(was, self.camAt):  # (it has run on past where it should be, into a gap: not across it)
@@ -1160,6 +1821,7 @@ class Director:
                 self.view = None
                 return
         self.camPos = C
+        self.note_behind(subject, C)
 
         wanted = self.aim_off(C, subject)
         if self.aim is None:
