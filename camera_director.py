@@ -171,6 +171,10 @@ WAR_OFF = 2.5             # ... no nearer to any of them than this
 WAR_HOLD = 12.0           # seconds on one room before the other is shown, while both have players in them
 WAR_STAY = 0.6            # it stays where it is while it holds this share of the players it held when it was put there
 WAR_BAD_FOR = 1.0         # ... and moves when it has not for this many seconds
+WAR_EMPTY_GRACE = 1.5     # a room has players while it has had some within this many seconds
+WAR_RETRY = 2.0           # with no place to stand in the other room when it is its turn: tried again this much later
+WAR_SOON = 3.0            # a place that goes bad this near the end of its room's turn: the other room at once
+WAR_TURN = 60.0           # degrees a second it turns at most (as CHASE_TURN)
 WAR_OPEN = 0.5            # a line of which this share is through cubes players have been in is taken for open there ...
 WAR_LOOSE = 0.6           # ... and a player at the end of such a line counts this much of one seen for certain
 WAR_FAR = 13.0            # ... or the middle of them is further from it than this
@@ -754,6 +758,7 @@ class Director:
         self.war = None               # the camera in a war room: its room, place, aim, zoom, since when (war_room)
         self.warCam = 0               # how many places it has had
         self.warTick = None           # when war_room was last called
+        self.warSeen = {}             # war room -> [when it last had players, those players]
         self.groupHere = 0.0          # what the fighting in the picture adds to where the camera is, and to where it
         self.groupSlot = 0.0          # is flying to (looked at every fifth tick)
         self.scores = {}              # uid -> (score, uid of the enemy it is fighting, aiming at it) from the last scoring
@@ -1176,7 +1181,7 @@ class Director:
         if mapName != self.map:
             self.map, self.walls = mapName, Walls(mapName)
             self.free = FreeSpace.of(mapName)
-            self.rooms, self.war = Rooms.of(mapName), None
+            self.rooms, self.war, self.warSeen = Rooms.of(mapName), None, {}
             cams = getattr(map_geometry, "STATIC_CAMERAS", {}).get(mapName, ()) if map_geometry is not None else ()
             # (a camera that looks exactly along +z is not one of the level's: it is where the game's camera
             # stands before it has been given anything to show)
@@ -1196,29 +1201,31 @@ class Director:
         self.warTick = now
         if self.rooms is None:
             return None
-        there = {}  # room -> its players
+        if gone:
+            self.warSeen = {}
         for p in players_of(frame):
             if not p.inmap and _len(p.pos) > MAP_RADIUS:
                 room = self.rooms.room_of(p.pos)
                 if room is not None:
-                    there.setdefault(room, []).append(p)
+                    seen = self.warSeen.get(room)
+                    if seen is None or seen[0] != now:
+                        seen = self.warSeen[room] = [now, []]
+                    seen[1].append(p)
+        # A room has players while it has had some in the last WAR_EMPTY_GRACE seconds (with them where they were
+        # last seen): a player that is out of it for a frame or two - teleported, not yet listed - does not empty it.
+        # (Live, C4D82A15 2026-11-13: the count of players went 3, 2, 3 within two seconds and the camera went to
+        # the other room and back.)
+        there = {r: s[1] for r, s in self.warSeen.items() if now - s[0] <= WAR_EMPTY_GRACE}
         if not there:
             self.war = None
             return None
-        war = None if gone else self.war
-        room = war["room"] if war is not None else None
-        if room not in there or (now - war["since"] >= WAR_HOLD and len(there) > 1):
-            # the first room, or the room has emptied, or it has had its time: the fullest of the others
-            room = max((r for r in there if r is not room), key=lambda r: len(there[r]), default=room)
-            war = None
-        if room not in there:
-            self.war = None
-            return None
-        ps = there[room]
-        mid = tuple(sum(p.pos[i] for p in ps) / len(ps) for i in range(3))
+
+        def middle(ps):
+            return tuple(sum(p.pos[i] for p in ps) / len(ps) for i in range(3))
+
         widest = math.tan(WAR_FOVY[1] / 2) * 0.92
 
-        def holds(point):
+        def holds(room, ps, mid, point):
             """How many of the room's players a camera at `point` that looks at the middle of them has in its widest
             picture: one for each with a line through cubes players have been in all the way, WAR_LOOSE for each with
             such cubes along WAR_OPEN of the line. (Players have been in a ninth of a war room's cubes - they stand
@@ -1235,8 +1242,11 @@ class Director:
                         total += WAR_LOOSE
             return total
 
-        def best_place(old):
-            """(what it is worth, how many players it holds, where) of the best place round the middle of them, or None"""
+        def best_place(room, old):
+            """(what it is worth, how many players it holds, where) of the best place round the middle of the room's
+            players, or None"""
+            ps = there[room]
+            mid = middle(ps)
             best = None
             for yaw in range(0, 360, 30):
                 c, s = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
@@ -1246,7 +1256,7 @@ class Director:
                         point = (mid[0] + c * cp * d, mid[1] + sp * d, mid[2] + s * cp * d)
                         if not room.open_at(point) or min(_dist(point, p.pos) for p in ps) < WAR_OFF:
                             continue
-                        seen = holds(point)
+                        seen = holds(room, ps, mid, point)
                         if not seen:
                             continue
                         # (as many of them as can be; then the nearer place, the lower, the one nearer the last)
@@ -1255,32 +1265,65 @@ class Director:
                             best = (score, seen, point)
             return best
 
+        def put(room, place, since):
+            self.warCam += 1
+            return {"room": room, "pos": place[2], "held": place[1], "aim": None, "fovy": None, "bad": 0.0, "placed": now,
+                    "since": since}
+
         self.ticks += 1
-        if war is not None:
+        war = None if gone else self.war
+        if war is not None and war["room"] not in there:
+            war = None  # its room has emptied
+        others = sorted((r for r in there if war is None or r is not war["room"]), key=lambda r: -len(there[r]))
+        if war is not None and others and now - war["since"] >= WAR_HOLD:
+            # It has had its time and the other room has players: there, if there is a place to stand - else it stays
+            # and tries again a little later (not the follow view for a moment, and back: live, it went to the other
+            # room for a tenth of a second).
+            place = best_place(others[0], None)
+            if place is not None:
+                war = put(others[0], place, now)
+            else:
+                war["since"] = now - WAR_HOLD + WAR_RETRY
+        elif war is not None:
             # Still good where it is? (Looked at twice a second: lines of sight are what costs time.) It stays while
             # it holds most of those it held when it was put there; and every four seconds it looks whether another
             # place would hold two more.
+            room, ps = war["room"], there[war["room"]]
+            mid = middle(ps)
             if self.ticks % 15 == 0 or war["bad"] > 0.0:
-                seen = holds(war["pos"])
+                seen = holds(room, ps, mid, war["pos"])
                 good = (seen >= max(WAR_LOOSE, WAR_STAY * min(war["held"], len(ps))) - 1e-9 and _dist(war["pos"], mid) <= WAR_FAR
                         and min(_dist(war["pos"], p.pos) for p in ps) >= WAR_OFF * 0.6)
                 war["bad"] = 0.0 if good else war["bad"] + dt
                 if good and self.ticks % 120 == 0 and now - war["placed"] >= WAR_HOLD / 2:
-                    other = best_place(war["pos"])
+                    other = best_place(room, war["pos"])
                     if other is not None and other[1] >= seen + 2:
                         war["bad"] = WAR_BAD_FOR + 1.0
             if war["bad"] > WAR_BAD_FOR:
-                war = None
+                # A new place in the room; with none, the other room; with none there either, it stays where it is.
+                # When the other room's turn is near anyway, there first: not a new place here and the other room
+                # a moment later (7EC23FD2's waits, 2026-11-13: a new place, and 0.6 s later the other room).
+                order = [others[0], room] if others and now - war["since"] >= WAR_HOLD - WAR_SOON else [room] + others[:1]
+                for r in order:
+                    place = best_place(r, war["pos"] if r is room else None)
+                    if place is not None:
+                        war = put(r, place, war["since"] if r is room else now)
+                        break
+                else:
+                    war["bad"] = 0.0
         if war is None:
-            old = self.war["pos"] if self.war is not None and self.war["room"] is room and not gone else None
-            best = best_place(old)
-            if best is None:
+            # the first place (or its room has emptied): in the fullest room that has one
+            for room in others:
+                place = best_place(room, None)
+                if place is not None:
+                    war = put(room, place, now)
+                    break
+            if war is None:
                 self.war = None
                 return None  # no place that shows any of them: the follow view
-            self.warCam += 1
-            war = {"room": room, "pos": best[2], "held": best[1], "aim": None, "fovy": None, "bad": 0.0, "placed": now,
-                   "since": now if self.war is None or self.war["room"] is not room or gone else self.war["since"]}
         self.war = war
+        ps = there[war["room"]]
+        mid = middle(ps)
         # where it looks and how wide: the middle of the players, wide enough to hold them all
         pos = war["pos"]
         way = _unit(_sub(mid, pos))
@@ -1297,7 +1340,23 @@ class Director:
             war["aim"], war["fovy"] = mid, fovy
         else:
             e = 1.0 - math.exp(-dt / WAR_TAU)
-            war["aim"] = tuple(war["aim"][i] + (mid[i] - war["aim"][i]) * e for i in range(3))
+            new = tuple(war["aim"][i] + (mid[i] - war["aim"][i]) * e for i in range(3))
+            # It turns no faster than WAR_TURN degrees a second, like the camera behind its player: a player walking
+            # past it, or one more arriving in the room, swung it round at 200-435 deg/s for a quarter of a second
+            # (saved Surge matches, 2026-11-12 03:25:07 and 2026-11-13 02:29:57).
+            a, b = _sub(war["aim"], pos), _sub(new, pos)
+            ang = math.acos(max(-1.0, min(1.0, _cos(a, b))))
+            most = math.radians(WAR_TURN) * dt
+            if ang > most > 0.0:
+                s = math.sin(ang)
+                if s > 1e-6:
+                    ua, ub, k = _unit(a), _unit(b), most / ang
+                    wa, wb = math.sin((1.0 - k) * ang) / s, math.sin(k * ang) / s
+                    n = _len(b)
+                    new = tuple(pos[i] + (wa * ua[i] + wb * ub[i]) * n for i in range(3))
+                else:
+                    new = war["aim"]
+            war["aim"] = new
             war["fovy"] += (fovy - war["fovy"]) * e
         still = (0.0, 0.0, 0.0)
         return (pos, still, war["aim"], still, war["fovy"], ("war", self.warCam), now)
@@ -1631,6 +1690,15 @@ class Director:
                     vel = self.chaseVel = tuple(x * speed for x in way)
                     on = (C[0] + vel[0] * dt, C[1] + vel[1] * dt, C[2] + vel[2] * dt)
                     self.counts["chase: kept to the free line"] = self.counts.get("chase: kept to the free line", 0) + 1
+                    if not free.known(on):
+                        # The line itself clips the corner of such a cube (it is looked along in steps of a quarter
+                        # of a metre): there at once, not through it. (Live, C4D82A15 2026-11-13: the camera stood
+                        # 3 cm inside one for a third of a second.)
+                        on, vel = best[3], (0.0, 0.0, 0.0)
+                        self.chaseVel, self.chaseSlot = vel, None
+                        self.aim = None
+                        self.counts["cut: behind its player"] += 1
+                        self.cut()
                 C = on
                 if _dist(C, best[3]) < 0.05:
                     self.chaseSlot = None  # arrived: it stands

@@ -595,6 +595,25 @@ for k in range(30 * 40):
 stays = [b[2] - b[1] for b in rooms_shown[:-1]]
 check(f"players in both war rooms: it shows one room, then the other, {D.WAR_HOLD:.0f} s each ({len(rooms_shown)} turns in 40 s: "
       f"{[round(s) for s in stays]} s)", len(rooms_shown) >= 3 and rooms_shown[0][0] and all(abs(s - D.WAR_HOLD) < 1.0 for s in stays), str(rooms_shown))
+# a player of the other room missing from the frames for a moment (live, C4D82A15: the count of players went 3, 2, 3
+# within two seconds, and the camera went to the other room and back - once for a tenth of a second)
+d = D.Director()
+switches, nones, was = [], 0, None
+for k in range(30 * 40):
+    t = k / 30
+    gone_b = (5.0 <= t % 7.0 < 5.4)   # every 7 s the other room's players are not listed for 0.4 s
+    pose = d.war_room(war_frame(t, blue_at, (lambda t: []) if gone_b else orange_at), 3150.0 + t)
+    if pose is None:
+        nones += 1
+        continue
+    near_a = D._dist(pose[0], ROOM_A) < 40.0
+    if was is not None and near_a != was:
+        switches.append(round(t, 1))
+    was = near_a
+gaps = [b - a for a, b in zip(switches, switches[1:])]
+check(f"... and a room whose players are missing from the frames for 0.4 s does not end its turn early ({len(switches)} turns in 40 s "
+      f"at {switches} s; no place {nones} frames)", nones == 0 and all(g >= D.WAR_HOLD - 0.5 for g in gaps) and len(switches) >= 2,
+      str((switches, nones)))
 d = D.Director()
 check("a map whose war rooms are not known, or nobody in one: no camera of its own (the caller falls back on the follow view)",
       d.war_room(war_frame(0.0, blue_at, orange_at, mapname="mpl_made_up"), 3200.0) is None
