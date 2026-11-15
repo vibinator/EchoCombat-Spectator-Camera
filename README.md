@@ -4,6 +4,17 @@ Directs the camera of an Echo VR spectator game in Echo Combat matches, through 
 the game's built-in spectator camera, which cuts every few seconds, often shows nobody, and stays in the empty map
 when a match ends.
 
+There are two ways to use it:
+
+* **Echo Combat Spectator Bot, a Windows program** (the folder [`bot`](bot/README.md)): one file,
+  `EchoCombatSpectatorBot-Setup-<version>.exe`, that installs itself with one click and needs no Python. It works
+  with any Echo VR on PC, and for a game on [nEVR runtime](https://github.com/EchoTools/nevr-runtime) it also
+  carries a mod that starts and stops the camera with the game. It is built from this repository
+  (`python bot/build.py`, or the "Build bot" workflow under Actions, whose result is the run's `bot` artifact).
+  Everything about it is in [`bot/README.md`](bot/README.md) and [`INSTALL.md`](INSTALL.md).
+* **The Python program**, `spectator_camera.py`: the same camera, run from a command line. The rest of this page
+  is about it and about how the camera works.
+
 ```
 python spectator_camera.py                  # the game on this PC, API on port 6721
 python spectator_camera.py --port 6722      # the game was started with -httpport 6722

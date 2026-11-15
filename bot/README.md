@@ -185,8 +185,9 @@ Not tried with a real game yet:
   (the camera handed back), the war rooms and the end of a match. The camera code that does these is the
   recorder's, which does them in real matches every day; the engine around it has only done them against the
   stand-in.
-* **The nEVR mod.** It has not been compiled (no C compiler on the PC it was written on), so it has not been
-  loaded by nEVR or by the test written for it.
+* **The nEVR mod in a game.** Its DLL is compiled by the "Build bot" workflow on a GitHub Windows machine (MinGW
+  gcc; the PC it was written on has no C compiler) and passes `tests\test_plugin.py` there (2026-11-15), which
+  loads it the way nEVR loads a plugin. It has not been loaded by nEVR itself in a real game.
 
 ## Licence and credits
 

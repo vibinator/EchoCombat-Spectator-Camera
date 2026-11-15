@@ -14,7 +14,7 @@ from ctypes import wintypes
 
 APP_NAME = "Echo Combat Spectator Bot"
 APP_ID = "EchoCombatSpectatorBot"
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 EXE_NAME = APP_ID + ".exe"
 DEFAULT_PORT = 6721          # the game's API port unless it was started with -httpport
 FROZEN = bool(getattr(sys, "frozen", False))

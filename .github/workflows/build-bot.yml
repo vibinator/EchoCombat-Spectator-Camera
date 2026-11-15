@@ -3,7 +3,8 @@
 # "bot" artifact.
 #
 # It runs only when started by hand (Actions -> Build bot -> Run workflow): nothing runs on a push.
-# NOT RUN YET as of 2026-11-15: written with the build, which was only run on a PC without a C compiler.
+# First run 2026-11-15: every step passed (the PC the bot was written on has no C compiler, so this is where the
+# nEVR mod's DLL gets built and tested).
 name: Build bot
 
 on:

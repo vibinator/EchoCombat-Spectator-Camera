@@ -709,6 +709,27 @@ A.CAMERA_WAR_ROOMS = True
 slot = run_frames(6.0, lambda k, i: ((-151.0, -10.0, 200.0 + i) if i < 2 else (200.0, -10.0, -199.0 + i)))
 check("... switched on: it is", any(p[0] == "/camera_mode" and p[1].get("mode") == "follow" for p in slot.posts))
 
+# the operator's key: while a person has the camera nothing is sent but, once, the game's own free camera
+slot, t = FakeSlot(), T()
+t.frames = 99999
+for k in range(30 * 9):
+    now = 7500.0 + k / 30
+    A.cameraHeld[0] = 90 <= k < 180
+    fr = frame_of([player("b1", 1, (-151.0, -10.0, 200.0)), player("b2", 2, (-151.0, -10.0, 201.0))],
+                  [player("o1", 3, (200.0, -10.0, -199.0)), player("o2", 4, (200.0, -10.0, -198.0))])
+    A.room_camera_tick(slot, t, json.dumps(fr).encode(), now)
+    step(slot, now)
+A.cameraHeld[0] = False
+before = [p[:2] for p in slot.posts if p[2] < 7503.0]
+during = [p[:2] for p in slot.posts if 7503.0 <= p[2] < 7506.0]
+after = [p[:2] for p in slot.posts if p[2] >= 7506.0]
+check(f"the operator's key: while a person has the camera the recorder sends the game nothing but its own free "
+      f"camera, once ({len(before)} requests before, {len(during)} during, {len(after)} after)",
+      before and during == [("/camera_mode", {"mode": A.CAMERA_KEY_MODE})] and after, str((before[:2], during[:4], after[:2])))
+check("... and the key's name is understood (F9, a letter, PAUSE; not nonsense)",
+      A.key_code("F9") == 0x78 and A.key_code("k") == 0x4B and A.key_code("pause") == 0x13 and A.key_code("F99") is None
+      and A.key_code("") is None)
+
 # A player that has not loaded in yet is listed at exactly 0, 0, 0 and is nowhere. (Live match A2A5A526, 2026-11-12:
 # one for 24 s before the match, the other player in its war room - the camera stayed out of the war room, and for
 # 4 s the game's follow view was given the player that was not there: a black picture.)
@@ -912,6 +933,43 @@ for k in range(1, 240):
 check(f"a camera asked to look behind itself turns there at {max(rates):.0f} deg/s at most, and gets there (to within "
       f"the {A.CAMERA_DEAD:.0f} degrees it leaves be)",
       max(rates) <= A.CAMERA_MAX_TURN * 1.05 and angle(prev, D._unit((5.0, 0.0, -5.0))) < A.CAMERA_DEAD + 2.0, str((max(rates), prev)))
+jolt = max(abs(b - a) for a, b in zip(rates, rates[1:]))
+check(f"... and its turning never changes by more than CAMERA_TURN_ACCEL from one frame to the next: no jolt as the "
+      f"turn begins ({jolt:.1f} deg/s a frame at most, {A.CAMERA_TURN_ACCEL / 60:.1f} allowed)",
+      A.CAMERA_TURN_ACCEL > 0 and jolt <= A.CAMERA_TURN_ACCEL / 60 * 1.1, str(jolt))
+# what it looks at jumps to the other side in mid-turn: it slows, stops and turns back - never from one frame to the next
+link = A.CameraLink(FakeSlot())
+link.mode = "api"
+link.frame = 1 / 60
+link.answerAt = 250.0
+link.show(((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 5.0), (0.0, 0.0, 0.0), 0.9, 1, 250.0))
+prev = forward_of(link.next(250.001)[1])
+pans = []
+for k in range(1, 180):
+    link.answerAt = 250.0 + k / 60
+    look = (5.0, 0.0, 2.0) if k < 45 else (-5.0, 0.0, 2.0)
+    link.show(((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), look, (0.0, 0.0, 0.0), 0.9, 1, 250.0 + k / 60))
+    got = link.next(250.001 + k / 60)
+    if got is None:
+        continue
+    f = forward_of(got[1])
+    pans.append(math.degrees(math.atan2(f[0], f[2]) - math.atan2(prev[0], prev[2])) * 60)
+    prev = f
+jolt = max(abs(b - a) for a, b in zip(pans, pans[1:]))
+check(f"what it looks at jumping to the other side in mid-turn: the camera turns back gently ({min(pans):.0f} to "
+      f"{max(pans):.0f} deg/s, changing by {jolt:.1f} deg/s a frame at most)",
+      min(pans) < -20 and max(pans) > 20 and jolt <= A.CAMERA_TURN_ACCEL / 60 * 1.1, str((min(pans), max(pans), jolt)))
+# one request without an answer while the game answers the others: no wait; the game not answering at all: a short one
+slot = FakeSlot()
+link = A.CameraLink(slot)
+link.show(pose)
+link.answered(("/camera_transform", {}), True, 500.2)
+link.answered(("/camera_transform", {}), False, 502.0, "no answer", 500.0)
+check("a request that got no answer while the game answered others does not hold the camera up (said once in the log)",
+      link.retryAt == 0.0 and link.fails == 0 and link.lost == 1 and len(slot.logs) == 1, str((link.retryAt, link.fails, slot.logs)))
+link.answered(("/camera_transform", {}), False, 503.0, "no answer", 501.0)
+check(f"the game not answering at all: the camera waits {A.CAMERA_RETRY} s before it asks again, not 2",
+      abs(link.retryAt - 503.0 - A.CAMERA_RETRY) < 1e-6 and link.fails == 1 and link.failed == 1, str((link.retryAt, link.fails)))
 # a calm operator: what it looks at swaying about the middle of the picture does not turn the camera at all
 link = A.CameraLink(FakeSlot())
 link.mode = "api"
