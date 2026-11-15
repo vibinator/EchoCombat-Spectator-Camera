@@ -8,7 +8,7 @@
 
 Needs Python 3.9+ with PyInstaller (pip install pyinstaller). Everything the program runs on is put inside the exe:
 Python itself, the camera code and the map data (spectator_camera.py, camera_director.py, map_geometry.py,
-map_free.py from the folder above), the window toolkit.
+map_free.py from the folder camera), the window toolkit.
 
 The nEVR mod's DLL (nevr_plugin\\plugin.c) needs a C compiler. The first of these that is found is used:
     the command in the environment variable ECSB_CC (e.g.  zig cc -target x86_64-windows-gnu)
@@ -32,6 +32,7 @@ import zipfile
 
 BOT = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(BOT)
+CAMERA = os.path.join(ROOT, "camera")
 sys.path.insert(0, BOT)
 import ecsb_common as C  # noqa: E402
 
@@ -201,7 +202,7 @@ def build_program(work, plugin):
     cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile", "--windowed",
            "--name", C.APP_ID, "--icon", icon, "--version-file", os.path.join(work, "version.txt"),
            "--distpath", os.path.join(work, "out"), "--workpath", os.path.join(work, "pyi"), "--specpath", work,
-           "--paths", BOT, "--paths", ROOT, "--add-data", f"{icon}{os.pathsep}."]
+           "--paths", BOT, "--paths", CAMERA, "--add-data", f"{icon}{os.pathsep}."]
     for module in ("spectator_camera", "camera_director", "map_geometry", "map_free", "ecsb_engine", "ecsb_install",
                    "ecsb_app", "ecsb_common"):
         cmd += ["--hidden-import", module]

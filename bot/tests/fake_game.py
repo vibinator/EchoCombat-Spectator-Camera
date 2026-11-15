@@ -3,8 +3,8 @@
     GET  /session            the frame of the moment (a made-up Echo Combat match, or frames of a saved replay)
     POST /camera_mode, /camera_transform, /ui_visibility      noted and answered 200
 
-It answers at once (the timing of a real game's frames is what live_test.py one folder up is about). Once it has
-been given a camera it reports that camera in player.vr_position, as the game does.
+It answers at once (the timing of a real game's frames is what the recorder's live_test.py is about, which
+tools/update_camera.py runs). Once it has been given a camera it reports that camera in player.vr_position, as the game does.
 
 The made-up match: three players a team. "wait": everybody 250 m outside the map (the war rooms). "play": they fly
 circles in the middle of the map, the teams facing each other. "room": everybody in the celebration room.

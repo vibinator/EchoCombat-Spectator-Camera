@@ -14,7 +14,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if not getattr(sys, "frozen", False):
-    for folder in (HERE, os.path.dirname(HERE)):
+    for folder in (HERE, os.path.join(os.path.dirname(HERE), "camera")):
         if folder not in sys.path:
             sys.path.insert(0, folder)
 

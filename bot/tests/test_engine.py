@@ -19,7 +19,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BOT = os.path.dirname(HERE)
-sys.path.insert(0, os.path.dirname(BOT))   # (spectator_camera.py, for the part with a saved match)
+sys.path.insert(0, os.path.join(os.path.dirname(BOT), "camera"))   # (spectator_camera.py, for the part with a saved match)
 sys.path.insert(0, BOT)
 sys.path.insert(0, HERE)
 import ecsb_common as C  # noqa: E402

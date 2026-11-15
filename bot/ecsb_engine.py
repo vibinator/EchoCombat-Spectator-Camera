@@ -3,8 +3,8 @@ Combat match. No window; the app (or the nEVR mod) starts it and reads what it s
 
     EchoCombatSpectatorBot.exe --engine [--port 6721] [--game-pid N] [--settings FILE] [--owner app|autostart|nevr]
 
-The camera itself is spectator_camera.py / camera_director.py (generated from the ECRanked recorder's camera, not
-changed here). This file is the program around it, for people who run nothing else:
+The camera itself is spectator_camera.py / camera_director.py in the folder camera (generated from the ECRanked
+recorder's camera, not changed here). This file is the program around it, for people who run nothing else:
 
   * it waits - for a game to answer on the port, then for that game to be in a match - without sending anything;
   * it only takes the camera in an Echo Combat match that this game is spectating. In any other match, or when
@@ -25,8 +25,8 @@ import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if not getattr(sys, "frozen", False):
-    ROOT = os.path.dirname(HERE)   # spectator_camera.py and the map data are one folder up
-    for folder in (HERE, ROOT):
+    CAMERA = os.path.join(os.path.dirname(HERE), "camera")   # spectator_camera.py and the map data
+    for folder in (HERE, CAMERA):
         if folder not in sys.path:
             sys.path.insert(0, folder)
 
