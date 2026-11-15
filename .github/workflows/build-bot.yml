@@ -1,0 +1,39 @@
+# Builds Echo Combat Spectator Bot (bot/) on a GitHub Windows machine: the nEVR mod's DLL with the machine's own
+# MinGW gcc, then the Setup exe with the mod inside, then the tests against both. The results are the run's
+# "bot" artifact.
+#
+# It runs only when started by hand (Actions -> Build bot -> Run workflow): nothing runs on a push.
+# NOT RUN YET as of 2026-11-15: written with the build, which was only run on a PC without a C compiler.
+name: Build bot
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build tools
+        run: python -m pip install pyinstaller==6.22.3
+      - name: Build (the nEVR mod is required here)
+        run: python bot/build.py --require-plugin
+      - name: Installer steps (in a scratch folder)
+        run: python bot/tests/test_install.py
+      - name: The nEVR mod's DLL
+        run: python bot/tests/test_plugin.py
+      - name: The built program, installed and removed (in a scratch folder)
+        run: python bot/tests/test_built.py
+      - name: The engine as built, against the stand-in game
+        shell: pwsh
+        run: python bot/tests/test_engine.py --exe (Get-ChildItem bot/dist/*-Setup-*.exe).FullName
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bot
+          path: bot/dist/
