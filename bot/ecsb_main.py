@@ -3,6 +3,7 @@
     EchoCombatSpectatorBot.exe                      the window (or, when it is not installed yet, the installer)
     EchoCombatSpectatorBot.exe --spectate           the window, and Echo VR started as a spectator of the fullest
                                                     public Echo Combat match straight away (the window's button)
+    EchoCombatSpectatorBot.exe --join MATCH-ID      the window, and Echo VR started as a spectator of that match
     EchoCombatSpectatorBot.exe --portable           the window of a copy that is not installed, without installing
     EchoCombatSpectatorBot.exe --engine ...         the camera engine, no window (see ecsb_engine.py)
     EchoCombatSpectatorBot.exe --install [--quiet] [--no-desktop] [--no-autostart]

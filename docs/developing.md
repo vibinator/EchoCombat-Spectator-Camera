@@ -93,6 +93,7 @@ and registry key the installer writes to is moved into a scratch folder (the `EC
 ```
 EchoCombatSpectatorBot.exe                      the window (or, when it is not installed yet, the installer)
 EchoCombatSpectatorBot.exe --spectate           the window, and Echo VR started as a spectator of the fullest match
+EchoCombatSpectatorBot.exe --join MATCH-ID      the window, and Echo VR started as a spectator of that match
 EchoCombatSpectatorBot.exe --portable           the window of a copy that is not installed, without installing
 EchoCombatSpectatorBot.exe --install [--quiet] [--no-desktop] [--no-autostart] [--no-nevr]
 EchoCombatSpectatorBot.exe --uninstall [--quiet]

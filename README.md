@@ -32,10 +32,14 @@ That is all. It installs for your Windows user only and needs no administrator r
 ## Use
 
 1. Open **Echo Combat Spectator Bot** (Start menu, or the desktop shortcut).
-2. Click **Start Echo VR as a spectator**. The bot looks up the public Echo Combat matches that are on and
-   starts the game as a spectator of the one with the most players.
-   You can also start the game as a spectator the way you always do (`echovr.exe -spectatorstream`, the Echo VR
-   launcher's spectator option, Spark).
+2. Get into a match, one of three ways:
+   * Click **Watch the fullest match**. The bot looks up the public Echo Combat matches that are on and starts
+     the game as a spectator of the one with the most players.
+   * Or **join a match by its ID**: paste the match ID into the box (it looks like
+     `66BD0F45-BAB2-49E0-9FAF-9F4263E0F492`; a Spark link or any line that has the ID in it works too) and click
+     **Join**. The bot tells you first if that match is not on any more, or is not Echo Combat.
+   * Or start the game as a spectator the way you always do (`echovr.exe -spectatorstream`, the Echo VR
+     launcher's spectator option, Spark).
 3. Watch. As soon as the game is in an Echo Combat match, the bot takes the camera.
 
 The window always says what the bot is doing:
@@ -54,11 +58,12 @@ Two things to know:
 * **One account cannot be in a match twice.** Do not start a second spectator of a match that another program
   on the same account is already watching.
 * The bot only talks to the game on your own PC. The one thing it asks the internet for is the list of public
-  matches, when you click **Start Echo VR as a spectator**.
+  matches, when you click **Watch the fullest match** or **Join**.
+* The window is dark by default. **Light mode** in its top corner switches it, and it remembers.
 
 ## Choose what the bot does
 
-Under **Camera** in the window. A change takes effect within 5 seconds, also in the middle of a match.
+On the **Camera** tab of the window. A change takes effect within 5 seconds, also in the middle of a match.
 
 | Choice | What you get |
 |---|---|
@@ -66,7 +71,7 @@ Under **Camera** in the window. A change takes effect within 5 seconds, also in 
 | **Only the end of the match** | The game's own camera during the match; the bot only shows the celebration room and the scoreboard. |
 | **Off** | The bot never takes the camera. |
 
-**Start with Windows** (a box in the window): with it on, the bot runs in the background from sign-in and the
+**Start with Windows** (a box on the **Setup** tab): with it on, the bot runs in the background from sign-in and the
 window need not be open. It does nothing until a spectator game is in an Echo Combat match. With it off, the bot
 works while its window is open.
 
@@ -87,16 +92,17 @@ Download the newer `EchoCombatSpectatorBot-Setup-<version>.exe`, run it, click *
 
 ## Uninstall
 
-Windows **Settings -> Apps -> Installed apps -> Echo Combat Spectator Bot -> Uninstall**, or **Uninstall...** in
-the bot's window.
+Windows **Settings -> Apps -> Installed apps -> Echo Combat Spectator Bot -> Uninstall**, or **Uninstall...** on
+the **Setup** tab of the bot's window.
 
 ## If something is wrong
 
 | What you see | What to do |
 |---|---|
 | **"Waiting for Echo VR" although the game is running** | Close the game and start it again. The bot switches on the game's API access when it is installed, but the game only reads that setting as it starts. |
-| **The game stops with "Failed to initialize the Oculus VR session"** after **Start Echo VR as a spectator** | There is no Meta app on this PC. Add `-windowed` to **Start options** in the bot's window. (This option needs nEVR or the community patch.) |
-| **The camera does something odd** | Switch that part off under **Camera**, or choose **Off**: the game has its own camera back within 5 seconds. **Open the log folder** in the window shows what the bot did and why. |
+| **The game stops with "Failed to initialize the Oculus VR session"** after the bot started it | There is no Meta app on this PC. Add `-windowed` to **Start options** on the **Setup** tab. (This option needs nEVR or the community patch.) |
+| **The camera does something odd** | Switch that part off on the **Camera** tab, or choose **Off**: the game has its own camera back within 5 seconds. The **Log** tab shows what the bot did and why. |
+| **"That match is not in the list"** when you join by ID | The match is over, or it is private. You can still try to join it; the game says so if it cannot. |
 | **An antivirus program objects** | The file is new and not signed, which alone trips some of them. The source is in this repository and the file is built from it. |
 
 ## What installing puts on your PC

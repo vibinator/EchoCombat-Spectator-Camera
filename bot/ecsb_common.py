@@ -14,7 +14,7 @@ from ctypes import wintypes
 
 APP_NAME = "Echo Combat Spectator Bot"
 APP_ID = "EchoCombatSpectatorBot"
-VERSION = "1.0.2"
+VERSION = "1.0.3"
 EXE_NAME = APP_ID + ".exe"
 DEFAULT_PORT = 6721          # the game's API port unless it was started with -httpport
 FROZEN = bool(getattr(sys, "frozen", False))
@@ -32,6 +32,7 @@ DEFAULTS = {
     "port": DEFAULT_PORT,
     "game_dir": "",             # ...\ready-at-dawn-echo-arena, when it was found or picked
     "launch_args": "-spectatorstream echo_combat -noovr",
+    "theme": "dark",            # the window's colours: "dark" or "light"
 }
 
 # What the engine says it is doing (status file "state") and how the window words it.
@@ -41,7 +42,7 @@ STATES = {
     "no_match": "Echo VR is running - waiting for it to be in a match",
     "not_combat": "This match is not Echo Combat - the camera is left to the game",
     "playing": "You are playing in this match - the camera is not touched",
-    "off": "Echo Combat match - the camera is left to the game (switched off below)",
+    "off": "Echo Combat match - the camera is left to the game (switched off under Camera)",
     "directing": "Directing the camera",
     "fault": "The camera hit a fault in this match and was left to the game (see the log)",
     "stopped": "Stopped",
@@ -114,6 +115,8 @@ def load_settings(path=None):
             settings[key] = value
     if settings["camera"] not in ("director", "room", "game"):
         settings["camera"] = DEFAULTS["camera"]
+    if settings["theme"] not in ("dark", "light"):
+        settings["theme"] = DEFAULTS["theme"]
     return settings
 
 
