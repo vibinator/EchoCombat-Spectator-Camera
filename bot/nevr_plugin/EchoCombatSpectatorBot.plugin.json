@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "settings": {
+    "store": { "kind": "file", "file": "EchoCombatSpectatorBot.json", "format": "json", "live": true },
+    "row": ["camera"],
+    "sections": [
+      {
+        "title": "Spectator camera",
+        "help": "Used when Echo VR runs as a spectator in an Echo Combat match. Changes apply within a few seconds, also in the middle of a match.",
+        "fields": [
+          { "key": "camera", "type": "choice", "label": "Camera", "default": "director", "style": "segmented",
+            "choices": [
+              { "value": "director", "label": "Bot", "help": "The bot directs the camera all through the match." },
+              { "value": "room", "label": "End of match only", "help": "The game's own camera during the match; the bot only shows the celebration room and the scoreboard." },
+              { "value": "game", "label": "Game", "help": "The game's own camera always: the bot does nothing." }
+            ] },
+          { "key": "camera_behind", "type": "bool", "label": "Stay behind the player", "default": true, "style": "switch",
+            "help": "The camera stands behind the player it follows. Off: on the path the player has just flown.",
+            "enabled_if": { "camera": "director" } },
+          { "key": "camera_fixed", "type": "bool", "label": "Fixed cameras for group fights", "default": true, "style": "switch",
+            "help": "One of the game's own fixed cameras when many players are fighting in one place.",
+            "enabled_if": { "camera": "director" } },
+          { "key": "camera_war_rooms", "type": "bool", "label": "Go to the war rooms", "default": true, "style": "switch",
+            "help": "Before a match and between rounds the camera is with the players in their war rooms. Off: it stays in the empty map.",
+            "enabled_if": { "camera": "director" } },
+          { "key": "camera_war_own", "type": "bool", "label": "Steady camera in the war rooms", "default": true, "style": "switch",
+            "help": "A camera of the bot's own that stands still and holds the room's players. Off: the game's follow view of one player.",
+            "enabled_if": { "camera": "director", "camera_war_rooms": true } },
+          { "key": "camera_room", "type": "bool", "label": "Celebration room and scoreboard", "default": true, "style": "switch",
+            "help": "When the match is over: the players in the celebration room, then the scoreboard close up." },
+          { "key": "any_port", "type": "bool", "label": "Also direct a game started with -httpport", "default": false,
+            "advanced": true, "store": { "kind": "args" },
+            "help": "Off: such a game is left alone, because another tool started it and directs it. Applies at the next start." }
+        ]
+      },
+      {
+        "title": "About",
+        "fields": [
+          { "type": "note", "text": "The camera engine is EchoCombatSpectatorBot.exe, installed by the bot's installer. It starts with a spectator game and stops with it. A game started with -httpport is left alone (another tool is directing it)." }
+        ]
+      }
+    ]
+  }
+}

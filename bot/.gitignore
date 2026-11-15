@@ -1,0 +1,4 @@
+dist/
+nevr_plugin/build/
+__pycache__/
+*.pyc
