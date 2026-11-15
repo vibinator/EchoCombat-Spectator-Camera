@@ -164,6 +164,29 @@ GROUP_AIM_FAR = 25.0      # ... of the players within this of the camera
 GROUP_AIM_COS = 0.5       # ... and within this (cosine: 60 degrees) of the way from the camera to its player
 CHASE_SPOT = 1            # 1: views are weighed by the picture from behind the player, where the camera would be put
                           # (0: by the picture from the player's trail, where it no longer is)
+# Both halves of a fight in one picture (the owner, 2026-11-15, of the share of kills with the killer and the killed
+# both in the picture: "is there a way i can improve kills with both in the picture"). A player's "mate" is the enemy
+# it is aiming at, else the enemy aiming at it (partner()). PAIR = 0 is the camera as it was before.
+PAIR = 1                  # 1: the camera of a player turns and zooms to hold its mate too, and views are weighed by
+                          # the pairs they hold whole
+PAIR_AIM_OFF = 0.80       # with a mate that would otherwise be outside the picture, the camera may look this far
+                          # (radians) off its own player to get it in (AIM_OFF otherwise) ...
+PAIR_AIM_UP = 0.40        # ... and this far up or down (AIM_OFF_UP otherwise)
+PAIR_EDGE = 0.50          # ... turning no further than leaves the mate this far (radians) from the middle
+PAIR_ZOOM = 1             # 1: a camera far from its player is not zoomed in further than holds its mate too
+PAIR_ZOOM_TAU = 0.5       # ... seconds that widening takes
+PAIR_OWN = 0.0            # what a view is worth more with an enemy that aims at its player in the picture
+PAIR_GAIN = 0.0           # ... and with any other pair in it whole: one player aiming at another, by how much the
+                          # one aiming is doing (a score of 2 or more: all of this)
+                          # (both 0 since the measurement below: with 2.0 and 1.5 the camera cuts one time in eight
+                          # more often for one point more. The owner took the turning and zooming alone.)
+# (Measured 2026-11-15 on all 668 saved matches that name their kills, 19,424 kills: the killer and the killed
+# both in the picture for 74.6 % of the kills before; 75.0 % with the turning and zooming alone (PAIR_OWN and
+# PAIR_GAIN 0: no more cuts); 76.1 % with PAIR_OWN 2.0 and PAIR_GAIN 1.5, a cut every 7.5 s where it was 8.4. With 1.0 and 0.6, 0.70 and
+# 0.62, on a quarter of them: 74.8 %. One second before a kill the camera is on the killer or the killed half the time, and the killer
+# is aiming at the killed two times in three; four seconds before, one time in three: most kills cannot be seen
+# coming, which is what holds this number down. The game's damage counts are no help: they are not kept up to
+# date during play.)
 # The war rooms (war_room): a camera of the recorder's own, standing still
 WAR_DISTS = (6.5, 8.5, 11.0, 5.0, 14.0)  # metres from the middle of a room's players it may stand
 WAR_PITCH = (12.0, 22.0, 4.0)     # ... and degrees above them
@@ -788,6 +811,7 @@ class Director:
         self.shortAt = 0.0            # when the leash was last made shorter
         self.camId = 0
         self.aim = None               # how far off its player the camera looks (towards what the player looks at), eased
+        self.zoomWide = 0.0           # how much wider than its player alone needs the picture is, to hold its mate (eased)
         self.staticAim = None         # a static view's (point looked at, fovy), eased
         self.staticSeen = 0           # ... and how many players it had in the picture when last looked
         self.staticLost = None        # since when it has had too few
@@ -970,9 +994,11 @@ class Director:
         toP = _sub(p.pos, pos)
         reach = max(1.0, _len(toP))
         enemy = p.enemy
+        mate = self.partner(p) if PAIR else None
         if enemy is not None and enemy.live and p.aimed:
             target = enemy.pos
         else:
+            enemy = None  # (not aimed at: it counts as anybody else does below)
             target = (p.pos[0] + p.look[0] * LOOK_AHEAD, p.pos[1] + p.look[1] * LOOK_AHEAD,
                       p.pos[2] + p.look[2] * LOOK_AHEAD)
         if GROUP_AIM > 0.0 and self.behind and self.free is not None:
@@ -987,7 +1013,7 @@ class Director:
                 d = _len(to)
                 if d > GROUP_AIM_FAR or d < 1.0 or _cos(ahead, to) < GROUP_AIM_COS:
                     continue
-                w = min(2.5, q.score) * (2.0 if q is enemy and p.aimed else 1.0)
+                w = min(2.5, q.score) * (2.0 if q is enemy or q is mate else 1.0)
                 sx, sy, sz, sw = sx + q.pos[0] * w, sy + q.pos[1] * w, sz + q.pos[2] * w, sw + w
             if sw > 0.0:
                 k = GROUP_AIM
@@ -1004,8 +1030,90 @@ class Director:
             way = _unit((a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k))
         else:
             way = b
+        if mate is not None:
+            way = self.pair_way(pos, toP, a, mate, way)
         return (pos[0] + way[0] * reach - p.pos[0], pos[1] + way[1] * reach - p.pos[1],
                 pos[2] + way[2] * reach - p.pos[2])
+
+    def partner(self, p):
+        """The other half of player p's fight, its "mate": the enemy it is aiming at, else the enemy that is aiming
+        at it (of several, the one doing most), else None."""
+        e = p.enemy
+        if e is not None and e.live and p.aimed:
+            return e
+        best = None
+        for q in self.live:
+            if q.aimed and q.enemy is not None and q.enemy.uid == p.uid and (best is None or q.score > best.score):
+                best = q
+        return best
+
+    def pair_way(self, pos, toP, a, mate, way):
+        """The way a camera at `pos` should look to have its player (`toP` away, in the direction `a`) and that
+        player's mate in one picture, when looking along `way` leaves the mate out: from its player towards the
+        mate, as far as brings the mate to PAIR_EDGE from the middle, no further off its player than PAIR_AIM_OFF
+        (PAIR_AIM_UP up or down). `way` itself when the mate is in the picture already, or cannot be got into it."""
+        toM = _sub(mate.pos, pos)
+        tan_half = math.tan(TRAIL_FOVY / 2)
+        left, up = frame_of(way)
+        if in_picture(toM, way, left, up, tan_half):
+            return way
+        e = _unit(toM)
+        c = max(-1.0, min(1.0, a[0] * e[0] + a[1] * e[1] + a[2] * e[2]))
+        angle = math.acos(c)
+        s = math.sin(angle)
+        if angle > 2.2 or s < 1e-6:
+            return way  # (the mate is behind the camera, more or less: no turning gets both)
+        # (failing that, half way between the two: the picture is less high than wide, and they may be one above the other)
+        for turn in (max(0.0, min(PAIR_AIM_OFF, angle - PAIR_EDGE)), min(PAIR_AIM_OFF, angle / 2)):
+            ka, ke = math.sin(angle - turn) / s, math.sin(turn) / s
+            w = (a[0] * ka + e[0] * ke, a[1] * ka + e[1] * ke, a[2] * ka + e[2] * ke)
+            w = _unit((w[0], a[1] + max(-PAIR_AIM_UP, min(PAIR_AIM_UP, w[1] - a[1])), w[2]))
+            left, up = frame_of(w)
+            if in_picture(toM, w, left, up, tan_half) and in_picture(toP, w, left, up, tan_half):
+                return w
+        return way
+
+    def pair_fovy(self, C, P, subject, fovy, dt, fresh):
+        """The field of view of a player's camera at C: `fovy` (what its player alone needs), wider when that would
+        leave the player's mate outside the picture the camera looks at - eased, at once in a new picture."""
+        if not (PAIR and PAIR_ZOOM):
+            return fovy
+        want = 0.0
+        mate = self.partner(subject) if fovy < TRAIL_FOVY else None
+        if mate is not None and self.camWay is not None:
+            way = self.camWay
+            left, up = frame_of(way)
+            need = 0.0
+            for point in (P, mate.pos):
+                to = _sub(point, C)
+                z = to[0] * way[0] + to[1] * way[1] + to[2] * way[2]
+                if z <= 0.3:
+                    need = None
+                    break
+                need = max(need, abs(to[0] * up[0] + to[1] * up[1] + to[2] * up[2]) / z,
+                           abs(to[0] * left[0] + to[1] * left[1] + to[2] * left[2]) / z / ASPECT)
+            if need is not None:
+                wide = 2.0 * math.atan(need / 0.85)
+                if wide <= TRAIL_FOVY:  # (wider than the widest would not hold it either: no use)
+                    want = max(0.0, wide - fovy)
+        if fresh:
+            self.zoomWide = want
+        else:
+            self.zoomWide += (want - self.zoomWide) * (1.0 - math.exp(-dt / PAIR_ZOOM_TAU))
+        return min(TRAIL_FOVY, fovy + self.zoomWide)
+
+    def pairs_in(self, p, seen):
+        """What the pairs a picture of player p holds whole add to its worth: `seen` are the other players in it.
+        An enemy aiming at p: PAIR_OWN; any other player in it aiming at another in it: PAIR_GAIN, by how much it is
+        doing. (p's own aim at an enemy in the picture is counted by the caller, as it was before there was this.)"""
+        uids = {q.uid for q in seen}
+        uids.add(p.uid)
+        total = 0.0
+        for q in seen:
+            e = q.enemy
+            if q.aimed and e is not None and e.uid in uids:
+                total += PAIR_OWN if e.uid == p.uid else PAIR_GAIN * min(1.0, q.score / 2.0)
+        return total
 
     def trail_holds(self, p, pos, live, weight):
         """How much action the trail view of player p from a camera at `pos` would hold: p itself, and everybody
@@ -1016,6 +1124,7 @@ class Director:
         left, up = frame_of(way)
         tan_half = math.tan(TRAIL_FOVY / 2)
         total = weight[p.uid] + 0.5
+        seen = []
         for q in live:
             if q is p:
                 continue
@@ -1023,9 +1132,12 @@ class Director:
             d = _len(to)
             if d > VIEW_RANGE or not in_picture(to, way, left, up, tan_half) or not self.walls.clear(pos, q.pos):
                 continue
+            seen.append(q)
             total += weight[q.uid] * min(1.0, max(0.25, 12.0 / d))
             if q is p.enemy and p.aimed:
                 total += 1.0  # the shooter and the one shot at together: the kill happens in the picture
+        if PAIR:
+            total += self.pairs_in(p, seen)
         shown = self.lastShown.get(p.uid)
         if shown is not None and self.view != ("trail", p.uid):
             total -= 0.3 * max(0.0, 1.0 - (self.lastTick - shown) / 30.0)  # somebody else for a change
@@ -1068,6 +1180,11 @@ class Director:
                            abs(to[0] * left[0] + to[1] * left[1] + to[2] * left[2]) / z / ASPECT)
         fovy = max(STATIC_FOVY[0], min(STATIC_FOVY[1], 2.0 * math.atan(need * 1.35 + 0.08)))
         holds = sum(weight[p.uid] * min(1.0, max(0.25, 12.0 / d)) for p, d in seen)
+        if PAIR:
+            # the pairs it holds whole, as a player's camera is given them (pairs_in)
+            uids = {p.uid for p, _ in seen}
+            holds += sum(PAIR_GAIN * min(1.0, p.score / 2.0) for p, _ in seen
+                         if p.aimed and p.enemy is not None and p.enemy.uid in uids)
         of = [p for p, _ in seen if crowd and p.uid in crowd]
         shows = len(of) >= STATIC_SEEN and len({p.team for p in of}) == 2
         if shows:
@@ -1541,6 +1658,7 @@ class Director:
         left, up = frame_of(way)
         tan_half = math.tan(TRAIL_FOVY / 2)
         total = 0.0
+        seen = []
         for q in self.live:
             if q is subject or q.uid == subject.uid or q.score < GROUP_BUSY:
                 continue
@@ -1548,9 +1666,12 @@ class Director:
             d = _len(to)
             if d > VIEW_RANGE or d < 1.0 or not in_picture(to, way, left, up, tan_half) or not self.walls.clear(point, q.pos):
                 continue
+            seen.append(q)
             total += min(2.5, q.score) * min(1.0, max(0.25, 12.0 / d))
             if q is subject.enemy and subject.aimed:
                 total += 1.0
+        if PAIR:
+            total += self.pairs_in(subject, seen)
         return GROUP_GAIN * min(GROUP_CAP, total)
 
     def chase_camera(self, subject, dt, now, changed):
@@ -1736,7 +1857,8 @@ class Director:
         self.camPos, self.camTrail, self.camFrom = C, None, "trail"  # (a player's camera, as the one on its trail is)
         self.camSpeed, self.following, self.blockedFor, self.nearFor, self.aheadFor = 0.0, False, 0.0, 0.0, 0.0
         wanted = self.aim_off(C, subject)
-        if self.aim is None:
+        fresh = self.aim is None
+        if fresh:
             self.aim = wanted
         else:
             e = 1.0 - math.exp(-dt / AIM_TAU)
@@ -1744,6 +1866,7 @@ class Director:
         focus = (P[0] + self.aim[0], P[1] + self.aim[1], P[2] + self.aim[2])
         self.camWay = _unit(_sub(focus, C))
         fovy = min(TRAIL_FOVY, max(ZOOM_MOST, 2.0 * math.atan(1.8 / (2.0 * ZOOM_HEIGHT * max(1.0, _dist(C, P))))))
+        fovy = self.pair_fovy(C, P, subject, fovy, dt, fresh)
         self.pose = (C, vel, focus, subject.vel, fovy, self.camId, now)
         return True
 
@@ -1892,7 +2015,8 @@ class Director:
         self.note_behind(subject, C)
 
         wanted = self.aim_off(C, subject)
-        if self.aim is None:
+        fresh = self.aim is None
+        if fresh:
             self.aim = wanted
         else:
             e = 1.0 - math.exp(-dt / AIM_TAU)
@@ -1900,6 +2024,7 @@ class Director:
         focus = (P[0] + self.aim[0], P[1] + self.aim[1], P[2] + self.aim[2])
         self.camWay = _unit(_sub(focus, C))
         fovy = min(TRAIL_FOVY, max(ZOOM_MOST, 2.0 * math.atan(1.8 / (2.0 * ZOOM_HEIGHT * max(1.0, _dist(C, P))))))
+        fovy = self.pair_fovy(C, P, subject, fovy, dt, fresh)
         self.pose = (C, vel, focus, subject.vel, fovy, self.camId, now)
 
     def static_camera(self, live, dt, now, changed):
