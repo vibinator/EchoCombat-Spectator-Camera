@@ -1,17 +1,27 @@
-# Builds Echo Combat Spectator Bot (bot/) on a GitHub Windows machine: the nEVR mod's DLL with the machine's own
-# MinGW gcc, then the Setup exe with the mod inside, then the tests against both. The results are the run's
-# "bot" artifact.
+# Builds Echo Combat Spectator Bot on a GitHub Windows machine: the nEVR mod's DLL with the machine's own MinGW gcc,
+# then the Setup exe with the mod inside, then the tests against both. The results are the run's "bot" artifact.
 #
-# It runs only when started by hand (Actions -> Build bot -> Run workflow): nothing runs on a push.
-# First run 2026-11-15: every step passed (the PC the bot was written on has no C compiler, so this is where the
-# nEVR mod's DLL gets built and tested).
+# It runs on every push that changes the camera, the bot or this file, and by hand (Actions -> Build bot -> Run
+# workflow). When the build passes on main and there is no release yet for the version in bot/ecsb_common.py, it
+# publishes one (v<version>, with the Setup exe, the mod's zip and the checksums): so a new version is released by
+# raising VERSION and pushing. The same version pushed again is built and tested but not released twice.
 name: Build bot
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "camera/**"
+      - "bot/**"
+      - ".github/workflows/build-bot.yml"
 
 permissions:
-  contents: read
+  contents: write
+
+concurrency:
+  group: build-bot
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -38,3 +48,15 @@ jobs:
         with:
           name: bot
           path: bot/dist/
+      - name: Release (a version that has none yet, on main)
+        if: github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = (Get-Content bot/dist/build.json | ConvertFrom-Json).version
+          gh release view "v$version" --json tagName *> $null
+          if ($LASTEXITCODE -eq 0) { "v$version is released already - nothing to do"; exit 0 }
+          $files = Get-ChildItem bot/dist -File | Where-Object { $_.Name -ne "build.json" } | ForEach-Object FullName
+          gh release create "v$version" @files --target $env:GITHUB_SHA --title "Echo Combat Spectator Bot $version" `
+            --notes "Download EchoCombatSpectatorBot-Setup-$version.exe, run it and click Install (or Update). The zip is the nEVR mod alone, for adding it by hand; the Setup exe already carries it."

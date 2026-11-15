@@ -25,14 +25,14 @@ starts. The engine imports `spectator_camera` unchanged and calls it for every `
 
 ## Building
 
-The usual way is on GitHub, because the nEVR mod needs a C compiler:
+The usual way is on GitHub, because the nEVR mod needs a C compiler. **Every push to `main` that changes `camera/`
+or `bot/` is built and tested there by itself** (the "Build bot" workflow): it builds the mod's DLL with MinGW gcc,
+puts it inside the Setup exe, and runs all the tests against both. By hand:
 
 ```
 gh workflow run build-bot.yml          # or: Actions -> Build bot -> Run workflow
 gh run download <run id> -n bot        # the Setup exe, the nEVR mod's zip, SHA256SUMS.txt
 ```
-
-It builds the mod's DLL with MinGW gcc, puts it inside the Setup exe, and runs all the tests against both.
 
 On your own PC (Python 3.9 or newer, Windows):
 
@@ -49,24 +49,28 @@ the program without the mod and says so (`--require-plugin` makes that an error)
 
 ## Releasing
 
-1. Raise `VERSION` in `bot\ecsb_common.py`, commit, push.
-2. Run the workflow and download its `bot` artifact (above).
-3. `gh release create v<version> EchoCombatSpectatorBot-Setup-<version>.exe EchoCombatSpectatorBot-nEVR-mod-<version>.zip SHA256SUMS.txt`
-
-The README's install step points at the latest release.
+Raise `VERSION` in `bot\ecsb_common.py` (and the three `ECSB_VERSION` lines at the top of
+`bot\nevr_plugin\plugin.c`), commit, push. When the build of that push passes, the workflow publishes the release
+`v<version>` by itself, with the Setup exe, the mod's zip and the checksums. A version that has a release already is
+built and tested but not released twice. The README's install step points at the latest release.
 
 ## Updating the camera
 
 The camera is written in the recorder (`APICapture.py`, `camera_director.py` and the map data in `EchoRecorder\app`)
-and only copied here. After a camera change there:
+and only copied here. After a camera change there, one command does all of it:
 
 ```
-python tools\update_camera.py           # the recorder's folder is looked for beside this repository
+python tools\update_camera.py --release     # the recorder's folder is looked for beside this repository
 ```
 
 It runs the recorder's own export into a scratch folder, runs the camera's tests there (`camera_test.py --quick`,
-and `live_test.py` when saved matches are found: set `ECRANKED_DIR` to the folder that holds `Replays`), and copies
-the four files into `camera\` only when the tests pass. Then release a new version (above).
+and `live_test.py` when saved matches are found: set `ECRANKED_DIR` to the folder that holds `Replays`; `--no-live`
+leaves that one out), and copies the four files into `camera\` only when the tests pass. With `--release` it then
+raises the version's last number, commits and pushes, and GitHub builds, tests and publishes the release. Without
+`--release` it only copies.
+
+From the recorder's side the same is the last step of `python app\release.py` there, which also builds the
+recorder and hands the new build to the running one.
 
 Do not run the recorder's `export_camera_project.py` with this repository as its target: it writes its test and
 data-building scripts and its own README into the top folder, which this repository no longer keeps.
