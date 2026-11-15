@@ -53,7 +53,11 @@ match, the bot takes the camera. The window says what it is doing:
 
 **Start Echo VR as a spectator** looks up the public Echo Combat matches that are on (the community service's
 match list) and starts the game as a spectator of the one with the most players. With no match on it offers to
-start the game anyway.
+start the game anyway. `EchoCombatSpectatorBot.exe --spectate` opens the window and does the same straight away
+(for a shortcut that goes right into a match).
+
+One account cannot be in a match twice: do not start a second spectator of a match that another program on the
+same account is already watching (a recorder, say) - close that one first.
 
 Under **Camera** you choose how much the bot does; changes apply within 5 seconds, also in the middle of a match:
 

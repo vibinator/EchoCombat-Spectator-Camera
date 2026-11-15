@@ -583,6 +583,9 @@ def main(argv):
                 user32.SetForegroundWindow(ctypes.c_void_p(window))
             return 0
     root = tk.Tk()
-    App(root, install_page)
+    app = App(root, install_page)
+    if "--spectate" in argv and not install_page:
+        # as if "Start Echo VR as a spectator" had been clicked (for a shortcut that goes straight to a match)
+        root.after(1500, app.start_game)
     root.mainloop()
     return 0
