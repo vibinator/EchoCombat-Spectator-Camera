@@ -180,7 +180,13 @@ try:
 
     # ---- install ----------------------------------------------------------------------------------------------------
     said = []
-    done = I.install(source=program, desktop=True, autostart=True, say=said.append)
+    # (a build with a C compiler leaves the real DLL in nevr_plugin\build, where bundled_plugin() finds it: this
+    # first install is of a build without the mod, wherever the test runs)
+    found_plugin, I.bundled_plugin = I.bundled_plugin, lambda: None
+    try:
+        done = I.install(source=program, desktop=True, autostart=True, say=said.append)
+    finally:
+        I.bundled_plugin = found_plugin
     exe = os.path.join(os.environ["ECSB_INSTALL_DIR"], C.EXE_NAME)
     check("install: the program is in its folder", os.path.isfile(exe) and read(exe) == read(program))
     check("... it says it is installed", I.is_installed() and I.installed_version() == C.VERSION)
