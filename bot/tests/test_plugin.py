@@ -189,7 +189,10 @@ if exe and os.path.isfile(exe):
     check("... the engine directs that game's camera", status.get("state") == "directing" and status.get("alive"), repr(status))
     check("... it knows it was started by the mod, for that game's process", status.get("owner") == "nevr"
           and status.get("game_pid") == first.get("pid"), repr(status))
-    check("... and the stand-in game is being sent a camera", any(p[1] == "/camera_transform" for p in stand_in.posts))
+    end = time.time() + 10   # ("directing" is said as the camera is taken; its first place follows within moments)
+    while time.time() < end and not any(p[1] == "/camera_transform" for p in list(stand_in.posts)):
+        time.sleep(0.2)
+    check("... and the stand-in game is being sent a camera", any(p[1] == "/camera_transform" for p in list(stand_in.posts)))
     proc.stdin.write("\n")
     proc.stdin.flush()
     proc.stdout.readline()
