@@ -172,13 +172,19 @@ Tried, with the tests above (2026-11-15): the engine from source and as the buil
 and against the frames of a saved match; the installer's steps; the built exe installing, running and removing
 itself in a scratch folder; the window and the installer's page, drawn by the built exe.
 
-Not tried yet:
+Tried with a real game, once and briefly (2026-11-15, a public match of 8 players on Fission, the game on nEVR
+6.17.0): the Setup exe installed itself on the PC; `--spectate` found the match and started Echo VR, which was in
+the match as a spectator 73 s later (it plays its intro first); the engine took the camera in the same second and
+the game reported its camera exactly where it had been put ("Camera confirmed ... 0.00 m off"); for the 27 s the
+test lasted the camera stood 2.4 to 5 m from a player with two to six players in the picture. The test was then
+cut short (the game was closed from outside).
 
-* **The built program with a real game.** The camera code inside it is the recorder's, which directs real
-  matches every day, and the requests the engine sends are that code's. What a real game adds - the timing of its
-  frames - is not what the stand-in tests.
-* **Start Echo VR as a spectator.** It starts the game the way the recorder does (`-spectatorstream echo_combat
-  -noovr -lobbyid <match>`); the match list was read and understood, the game was not started.
+Not tried with a real game yet:
+
+* **More than half a minute of it**: switching the bot off and on in the middle of a match, closing the window
+  (the camera handed back), the war rooms and the end of a match. The camera code that does these is the
+  recorder's, which does them in real matches every day; the engine around it has only done them against the
+  stand-in.
 * **The nEVR mod.** It has not been compiled (no C compiler on the PC it was written on), so it has not been
   loaded by nEVR or by the test written for it.
 
