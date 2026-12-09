@@ -190,6 +190,11 @@ PAIR_GAIN = 0.0           # ... and with any other pair in it whole: one player 
 # The war rooms (war_room): a camera of the recorder's own, standing still
 WAR_DISTS = (6.5, 8.5, 11.0, 5.0, 14.0)  # metres from the middle of a room's players it may stand
 WAR_PITCH = (12.0, 22.0, 4.0)     # ... and degrees above them
+WAR_PITCH_LOW = (0.0, -6.0)      # ... and, only where none of those is open, level with them or a little below:
+                                 # the rooms are slabs ~4 m high, and a player alone on the spawn spot stands
+                                 # near their top (y -8, heads -11 to -7), so every place above it was outside
+                                 # where heads have been - no place at all in 21 % of the first half seconds of
+                                 # waits (24 replays of 2026-12-07/08): the follow view for a moment and back
 WAR_OFF = 2.5             # ... no nearer to any of them than this
 WAR_HOLD = 12.0           # seconds on one room before the other is shown, while both have players in them
 WAR_STAY = 0.6            # it stays where it is while it holds this share of the players it held when it was put there
@@ -1365,21 +1370,24 @@ class Director:
             ps = there[room]
             mid = middle(ps)
             best = None
-            for yaw in range(0, 360, 30):
-                c, s = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
-                for pi, pitch in enumerate(WAR_PITCH):
-                    cp, sp = math.cos(math.radians(pitch)), math.sin(math.radians(pitch))
-                    for d in WAR_DISTS:
-                        point = (mid[0] + c * cp * d, mid[1] + sp * d, mid[2] + s * cp * d)
-                        if not room.open_at(point) or min(_dist(point, p.pos) for p in ps) < WAR_OFF:
-                            continue
-                        seen = holds(room, ps, mid, point)
-                        if not seen:
-                            continue
-                        # (as many of them as can be; then the nearer place, the lower, the one nearer the last)
-                        score = seen - 0.03 * d - 0.1 * pi - (0.03 * min(10.0, _dist(point, old)) if old else 0.0)
-                        if best is None or score > best[0]:
-                            best = (score, seen, point)
+            for pitches in (WAR_PITCH, WAR_PITCH_LOW):  # (the low ones only when none above them is open)
+                for yaw in range(0, 360, 30):
+                    c, s = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
+                    for pi, pitch in enumerate(pitches):
+                        cp, sp = math.cos(math.radians(pitch)), math.sin(math.radians(pitch))
+                        for d in WAR_DISTS:
+                            point = (mid[0] + c * cp * d, mid[1] + sp * d, mid[2] + s * cp * d)
+                            if not room.open_at(point) or min(_dist(point, p.pos) for p in ps) < WAR_OFF:
+                                continue
+                            seen = holds(room, ps, mid, point)
+                            if not seen:
+                                continue
+                            # (as many of them as can be; then the nearer place, the lower, the one nearer the last)
+                            score = seen - 0.03 * d - 0.1 * pi - (0.03 * min(10.0, _dist(point, old)) if old else 0.0)
+                            if best is None or score > best[0]:
+                                best = (score, seen, point)
+                if best is not None:
+                    break
             return best
 
         def put(room, place, since):

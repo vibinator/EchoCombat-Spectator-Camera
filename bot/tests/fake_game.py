@@ -79,7 +79,7 @@ def load_replay(path):
     for line in lines:
         if b"\t" not in line:
             continue
-        stamp, body = line.split(b"\t", 1)
+        stamp, body = line.split(b"\t")[:2]  # (newer replays have a third field after the frame)
         try:
             at = datetime.strptime(stamp.decode()[:26], "%Y-%m-%d %H:%M:%S.%f").timestamp()
         except ValueError:

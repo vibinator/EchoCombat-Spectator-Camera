@@ -336,7 +336,7 @@ def way_towards(a, b):
 
 def players_place(frame, shots=False):
     """Where a /session frame's players (blue and orange) are: "room" (most of them in the celebration room), "play"
-    (two or more players and at least one of them in the map), "wait" (nobody in the map: everybody is in the war
+    (at least one player in the map - one alone counts: a 0v1 match), "wait" (nobody in the map: everybody is in the war
     rooms - before the match, between rounds) or None (nobody there). Returns (place, number of players).
     `shots`: the celebration room shots are on. Then players anywhere in that room count (they do not stay in front
     of the scoreboard), and so does a room everybody has left the match from: the scoreboard is still there."""
@@ -353,9 +353,10 @@ def players_place(frame, shots=False):
     inMap = sum((pos[0] ** 2 + pos[1] ** 2 + pos[2] ** 2) ** 0.5 < MAP_RADIUS for pos in heads)
     if inMap == 0:
         return "wait", listed
-    if listed >= 2:
-        return "play", listed
-    return None, listed
+    # One player alone in the map is play too (2026-11-22, the owner: "when its a 0v1 match, just follow the player,
+    # rather than staring at a blank screen" - it took two players, so with one the camera was sent nothing and stayed
+    # in the war room that player had left: 542C74E9, 267 of 271 s more than 45 m from the only player).
+    return "play", listed
 
 
 def not_loaded(p):
@@ -1163,7 +1164,7 @@ def run_replay(path):
     for line in lines:
         if b"\t" not in line:
             continue
-        stamp, body = line.split(b"\t", 1)
+        stamp, body = line.split(b"\t")[:2]
         try:
             frame = json.loads(body)
             now = datetime.strptime(stamp.decode()[:26], "%Y-%m-%d %H:%M:%S.%f").timestamp()
